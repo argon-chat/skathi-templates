@@ -9,7 +9,8 @@ import {
   type DrawAction,
 } from "../src/events";
 import { type Layer, type Stroke, type Tool } from "../src/model";
-import { Renderer, meshOf } from "../src/renderer";
+import { meshOf } from "../src/meshes";
+import { Renderer } from "../src/renderer";
 import { SmudgeSession } from "../src/smudge";
 
 const width = 1000,

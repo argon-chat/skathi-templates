@@ -39,7 +39,8 @@ import {
 import { canonicalPoint, coordinate16, fraction16 } from "./precision";
 import { rasterMerge } from "./merge";
 import { Marks, type Rgba } from "./overlay";
-import { meshOf, Renderer, type View } from "./renderer";
+import { meshOf } from "./meshes";
+import { Renderer, type View } from "./renderer";
 import type { DrawAtomic, DrawRecording, DrawMutation } from "./events";
 import type { useSketchbook } from "./sketchbook";
 

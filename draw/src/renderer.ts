@@ -10,15 +10,24 @@ import {
   type RasterPlanes,
   type PixelRect,
 } from "./smudge";
+import { loadShader, type LoadedShader } from "skathi:gpu";
 import { IDENTITY, union, type Affine } from "./geometry";
-import { type Bounds, type LiveSource, Mesh, tessellate, tessellatePages, VERTEX_BYTES } from "./ink";
+import { type Bounds, type LiveSource, Mesh, tessellate, VERTEX_BYTES } from "./ink";
+import { meshOf } from "./meshes";
 import { BLEND_MODES, INK, PAPER, rgb, STRIDE, type RasterPatch, type Layer, type Paper, type Stroke } from "./model";
-import { compositeShader, strokeShader } from "./shaders";
+import compositeSet from "./shaders/composite.slang";
+import imageSet from "./shaders/image.slang";
+import overlaySet from "./shaders/overlay.slang";
+import strokeSet from "./shaders/stroke.slang";
 
 const SAMPLES = 4;
 const LAYER_FORMAT: GPUTextureFormat = "rgba8unorm";
 const DEPTH_FORMAT: GPUTextureFormat = "depth32float";
-export const MARK_BYTES = 40;
+const MARK_BYTES = overlaySet.structs.Mark.size;
+
+type ViewWriter = ReturnType<typeof overlaySet.structs.View.writer>;
+type ModelWriter = ReturnType<typeof strokeSet.structs.Model.writer>;
+type StrokeFragment = Exclude<keyof typeof strokeSet.entryPoints, "vs" | "vsDab"> | "fsImage";
 
 type CanvasFormat = ReturnType<GPU["getPreferredCanvasFormat"]>;
 const MAX_EXPORT = 8192;
@@ -29,28 +38,9 @@ const PATTERN: Record<Paper, { mode: number; spacing: number }> = {
   squares: { mode: 3, spacing: 24 },
 };
 
-interface Cached {
-  vertices: number;
-  bounds: Bounds;
-  copyTo(destination: Uint8Array, from: number, to: number, offset: number): void;
-}
-
-const CPU_CACHE_BYTES = 176 * 1024 * 1024;
 const GPU_CACHE_BYTES = 192 * 1024 * 1024;
 const LAYER_CACHE_BYTES = 64 * 1024 * 1024;
 const PAGE_VERTICES = 131070;
-interface CacheSlot {
-  bytes?: Uint8Array;
-}
-interface MeshPage {
-  end: number;
-  slot: CacheSlot;
-  rebuild: (target: Mesh) => void;
-}
-const meshes = new WeakMap<Stroke, Cached>();
-// Slots held here contain only bytes, so the LRU never retains discarded strokes or their rebuild functions.
-const recent = new Set<CacheSlot>();
-let retainedBytes = 0;
 class DrawingCommands {
   current: GPUCommandEncoder;
   constructor(private device: GPUDevice) {
@@ -60,75 +50,6 @@ class DrawingCommands {
     this.device.queue.submit([this.current.finish()]);
     this.current = this.device.createCommandEncoder();
   }
-}
-
-const scratch = new Mesh(1 << 16);
-
-function retain(slot: CacheSlot, bytes: Uint8Array) {
-  if (!bytes.length || bytes.length > CPU_CACHE_BYTES) return;
-  while (retainedBytes + bytes.length > CPU_CACHE_BYTES || recent.size >= 32000) {
-    const oldest = recent.values().next().value;
-    if (!oldest) break;
-    retainedBytes -= oldest.bytes!.length;
-    delete oldest.bytes;
-    recent.delete(oldest);
-  }
-  retainedBytes += bytes.length;
-  recent.add(slot);
-  slot.bytes = bytes;
-}
-
-function pageBytes(page: MeshPage) {
-  if (page.slot.bytes) {
-    recent.delete(page.slot);
-    recent.add(page.slot);
-    return page.slot.bytes;
-  }
-  page.rebuild(scratch);
-  const bytes = scratch.view().slice();
-  retain(page.slot, bytes);
-  return bytes;
-}
-
-/** Cache independently recoverable geometry pages; a single long stroke can exceed the entire cache. */
-export function meshOf(stroke: Stroke): Cached {
-  const existing = meshes.get(stroke);
-  if (existing) return existing;
-  const pages: MeshPage[] = [];
-  let vertices = 0;
-  const bounds = tessellatePages(stroke, scratch, (rebuild) => {
-    if (!scratch.count) return;
-    vertices += scratch.count;
-    const slot: CacheSlot = {};
-    retain(slot, scratch.view().slice());
-    pages.push({ end: vertices, slot, rebuild });
-  });
-  const mesh: Cached = {
-    bounds,
-    vertices,
-    copyTo(destination, from, to, offset) {
-      let lo = 0,
-        hi = pages.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (pages[mid]!.end <= from) lo = mid + 1;
-        else hi = mid;
-      }
-      for (let i = lo; from < to; i++) {
-        const page = pages[i]!,
-          start = i ? pages[i - 1]!.end : 0,
-          end = Math.min(to, page.end);
-        destination.set(
-          pageBytes(page).subarray((from - start) * VERTEX_BYTES, (end - start) * VERTEX_BYTES),
-          offset * VERTEX_BYTES,
-        );
-        offset += end - from;
-        from = end;
-      }
-    },
-  };
-  meshes.set(stroke, mesh);
-  return mesh;
 }
 
 type Key =
@@ -203,14 +124,14 @@ class LayerGpu {
   clipping = false;
   dirty = true;
 
-  constructor(readonly opacityBuffer: GPUBuffer) {}
+  readonly blending = compositeSet.structs.Blending.writer();
 
-  destroy() {
+  destroy(device: GPUDevice) {
     this.buffer?.destroy();
     for (const run of this.runs) run.image?.release();
     this.target?.texture.destroy();
     this.runs = [];
-    this.opacityBuffer.destroy();
+    this.blending.gpuBuffer(device).destroy();
   }
 }
 
@@ -277,13 +198,16 @@ export class Renderer {
   private owned: GPUTexture[] = [];
   private viewChanged = true;
   private scheduled = false;
-  private uniform = new Float32Array(24);
+  private readonly strokeShader: LoadedShader<typeof strokeSet>;
+  private readonly imageShader: LoadedShader<typeof imageSet>;
+  private readonly overlayShader: LoadedShader<typeof overlaySet>;
+  private readonly compositeShader: LoadedShader<typeof compositeSet>;
+  private readonly viewData: ViewWriter;
   private readonly fullOpacity: GPUBuffer;
   private scopePipeline: GPURenderPipeline | null = null;
-  private readonly viewBuffer: GPUBuffer;
   private readonly viewGroup: GPUBindGroup;
   private readonly identity: GPUBindGroup;
-  private readonly floatModel: GPUBuffer;
+  private readonly floatModel: ModelWriter;
   private readonly floatGroup: GPUBindGroup;
   private readonly pipelines: Record<Key, GPURenderPipeline>;
   private lockedPipelines: Record<Key, GPURenderPipeline> | null = null;
@@ -299,10 +223,6 @@ export class Renderer {
   private readonly rasters = new WeakMap<Uint8Array, RasterBinding>();
   private readonly loads = new Set<Promise<void>>();
   private readonly smudges = new WeakMap<Stroke, { session: SmudgeSession; pending: Promise<void> }>();
-  private readonly rasterLayout: GPUBindGroupLayout;
-  private readonly textureLayout: GPUBindGroupLayout;
-  private readonly viewLayout: GPUBindGroupLayout;
-  private readonly modelLayout: GPUBindGroupLayout;
 
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
     const gpu = (navigator as { gpu?: GPU }).gpu;
@@ -310,9 +230,14 @@ export class Renderer {
     const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("No graphics adapter supports WebGPU on this machine.");
     const device = await adapter.requestDevice();
-    const context = canvas.getContext("webgpu");
-    if (!context) throw new Error("This canvas cannot draw with WebGPU.");
-    return new Renderer(canvas, device, context, gpu.getPreferredCanvasFormat());
+    try {
+      const context = canvas.getContext("webgpu");
+      if (!context) throw new Error("This canvas cannot draw with WebGPU.");
+      return new Renderer(canvas, device, context, gpu.getPreferredCanvasFormat());
+    } catch (e) {
+      device.destroy();
+      throw e;
+    }
   }
 
   private constructor(
@@ -321,31 +246,18 @@ export class Renderer {
     private readonly context: GPUCanvasContext,
     private readonly format: CanvasFormat,
   ) {
-    const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
-    this.viewLayout = device.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: both, buffer: { type: "uniform" } }],
-    });
-    this.modelLayout = device.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
-    });
-    this.rasterLayout = device.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } }],
-    });
-    this.textureLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
-      ],
-    });
-    this.fullOpacity = this.uniformBuffer(16);
-    device.queue.writeBuffer(this.fullOpacity, 0, new Float32Array([1, 0, 0, 0]));
-    this.viewBuffer = this.uniformBuffer(this.uniform.byteLength);
-    this.viewGroup = this.groupFor(this.viewLayout, this.viewBuffer);
-    const identity = this.uniformBuffer(32);
-    device.queue.writeBuffer(identity, 0, modelData(IDENTITY));
-    this.identity = this.groupFor(this.modelLayout, identity);
-    this.floatModel = this.uniformBuffer(32);
-    this.floatGroup = this.groupFor(this.modelLayout, this.floatModel);
+    // The view and model groups are made from one shader's layouts and bound with the other shaders' pipelines
+    // too: each declares them with the same struct, so the layouts are the same.
+    this.strokeShader = loadShader(device, strokeSet);
+    this.imageShader = loadShader(device, imageSet);
+    this.overlayShader = loadShader(device, overlaySet);
+    this.compositeShader = loadShader(device, compositeSet);
+    this.fullOpacity = compositeSet.structs.Blending.writer().set("opacity", 1).gpuBuffer(device);
+    this.viewData = overlaySet.structs.View.writer();
+    this.viewGroup = this.overlayShader.bindGroup("view", { view: this.viewData });
+    this.identity = this.strokeShader.bindGroup("model", { model: modelData(IDENTITY) });
+    this.floatModel = strokeSet.structs.Model.writer();
+    this.floatGroup = this.strokeShader.bindGroup("model", { model: this.floatModel });
     this.pipelines = this.strokePipelines();
     this.screen = this.composites(format);
   }
@@ -355,12 +267,12 @@ export class Renderer {
     const ids = new Set(layers.map((l) => l.id));
     for (const [id, gpu] of this.layers) {
       if (ids.has(id)) continue;
-      gpu.destroy();
+      gpu.destroy(this.device);
       this.layers.delete(id);
     }
     for (const layer of layers) {
       let gpu = this.layers.get(layer.id);
-      if (!gpu) this.layers.set(layer.id, (gpu = new LayerGpu(this.uniformBuffer(16))));
+      if (!gpu) this.layers.set(layer.id, (gpu = new LayerGpu()));
       const limit = Math.floor((this.maxGeometry - (this.float?.gpu.limit ?? 0)) / Math.max(1, layers.length));
       if (gpu.limit !== limit) {
         gpu.limit = limit;
@@ -374,11 +286,9 @@ export class Renderer {
         gpu.blend = mode;
         gpu.clipping = clipping;
         gpu.opacity = layer.opacity;
-        this.device.queue.writeBuffer(
-          gpu.opacityBuffer,
-          0,
-          new Float32Array([layer.opacity, mode, Number(clipping), 0]),
-        );
+        gpu.blending
+          .setAll({ opacity: layer.opacity, mode: Math.max(0, mode), clipping: Number(clipping) })
+          .upload(this.device);
       }
       const hidden = this.float?.layer === layer.id ? this.float.hidden : null;
       this.sync(gpu, hidden ? layer.strokes.filter((s) => !hidden.has(s)) : layer.strokes);
@@ -496,7 +406,7 @@ export class Renderer {
                 prev?.buffer.destroy();
                 const flags = 3;
                 const buf = this.rasterBuffer(domain, flags);
-                item.preview = { ...domain, buffer: buf, flags, group: this.groupFor(this.rasterLayout, buf) };
+                item.preview = { ...domain, buffer: buf, flags, group: this.rasterGroup(buf) };
               }
               const target = item.preview!;
               this.uploadRaster(target.buffer, target.flags, target, pixels);
@@ -558,13 +468,13 @@ export class Renderer {
   setFloat(layer: string, strokes: readonly Stroke[], m: Affine) {
     if (this.float?.layer !== layer || this.float.strokes !== strokes) {
       this.dropFloat();
-      const gpu = new LayerGpu(this.uniformBuffer(16));
+      const gpu = new LayerGpu();
       gpu.limit = Math.min(32 * 1024 * 1024, Math.floor(this.maxGeometry / 4));
       this.float = { layer, strokes, hidden: new Set(strokes), gpu };
       this.sync(gpu, strokes);
       this.setLayers(this.order);
     }
-    this.device.queue.writeBuffer(this.floatModel, 0, modelData(m));
+    modelData(m, this.floatModel).upload(this.device);
     const gpu = this.layers.get(layer);
     if (gpu) gpu.dirty = true;
     this.request();
@@ -574,7 +484,7 @@ export class Renderer {
   dropFloat() {
     if (!this.float) return;
     const { layer, gpu } = this.float;
-    gpu.destroy();
+    gpu.destroy(this.device);
     this.float = null;
     const target = this.layers.get(layer);
     if (target) target.dirty = true;
@@ -597,18 +507,17 @@ export class Renderer {
     const w = Math.max(1, Math.ceil((bounds.maxX - bounds.minX) * fit));
     const h = Math.max(1, Math.ceil((bounds.maxY - bounds.minY) * fit));
     const device = this.device;
-    const uniform = new Float32Array(24);
+    const viewData = overlaySet.structs.View.writer();
     const view = { zoom: 1, angle: 0, x: -bounds.minX, y: -bounds.minY };
-    this.fillUniform(uniform, view, w, h, fit, false, options.pattern);
+    this.fillView(viewData, view, w, h, fit, false, options.pattern);
     if (options.theme) {
-      uniform.set(
-        [...rgb(INK[options.theme]).map((c) => c / 255), 1, ...rgb(PAPER[options.theme]).map((c) => c / 255), 1],
-        8,
-      );
+      viewData.setAll({
+        ink: [...rgb(INK[options.theme]).map((c) => c / 255), 1],
+        paper: [...rgb(PAPER[options.theme]).map((c) => c / 255), 1],
+      });
     }
-    const ubo = this.uniformBuffer(uniform.byteLength);
-    device.queue.writeBuffer(ubo, 0, uniform);
-    const group = this.groupFor(this.viewLayout, ubo);
+    const ubo = viewData.gpuBuffer(device);
+    const group = this.overlayShader.bindGroup("view", { view: ubo });
     const [msaa, depth] = this.attachments(w, h);
     const layer = device.createTexture({
       size: [w, h],
@@ -623,9 +532,9 @@ export class Renderer {
     });
     const composite = (this.offscreen ??= this.composites(LAYER_FORMAT));
     const blend = options.pair || (!options.layer && this.needsBlend) ? new BlendPass(device, w, h) : null;
-    const lowerParams = options.pair ? this.uniformBuffer(16) : null;
-    if (lowerParams && options.pair)
-      device.queue.writeBuffer(lowerParams, 0, new Float32Array([options.pair[0].opacity, 0, 0, 0]));
+    const lowerParams = options.pair
+      ? compositeSet.structs.Blending.writer().set("opacity", options.pair[0].opacity).gpuBuffer(device)
+      : null;
     const stride = Math.ceil((w * 4) / 256) * 256;
     const readback = device.createBuffer({
       size: stride * h,
@@ -658,21 +567,27 @@ export class Renderer {
       const gpu = this.layers.get(l.id);
       if (!gpu) continue;
       if ((!l.visible && !options.pair) || !gpu.vertices) {
-        blend?.layer(commands.current, null, gpu.opacityBuffer);
+        blend?.layer(commands.current, null, gpu.blending.gpuBuffer(this.device));
         continue;
       }
       if (options.layer && l.id !== options.layer) continue;
       this.drawLayer(commands, gpu, l.id, layerView, msaa.view, depth.view, group, false, glow, w, h, transient);
       if (blend) {
-        blend.layer(commands.current, layerView, (l === options.pair?.[0] ? lowerParams : null) ?? gpu.opacityBuffer);
+        blend.layer(
+          commands.current,
+          layerView,
+          (l === options.pair?.[0] ? lowerParams : null) ?? gpu.blending.gpuBuffer(this.device),
+        );
         continue;
       }
       const pass = commands.current.beginRenderPass({
         colorAttachments: [{ view: out.createView(), loadOp: "load", storeOp: "store" }],
       });
-      pass.setBindGroup(0, group);
       pass.setPipeline(composite.layer);
-      pass.setBindGroup(1, this.layerGroup(layerView, options.rawLayer ? this.fullOpacity : gpu.opacityBuffer));
+      pass.setBindGroup(
+        0,
+        this.layerGroup(layerView, options.rawLayer ? this.fullOpacity : gpu.blending.gpuBuffer(this.device)),
+      );
       pass.draw(3);
       pass.end();
     }
@@ -683,8 +598,7 @@ export class Renderer {
         ],
       });
       pass.setPipeline(composite.layer);
-      pass.setBindGroup(0, group);
-      pass.setBindGroup(1, this.layerGroup(blend.view, this.fullOpacity));
+      pass.setBindGroup(0, this.layerGroup(blend.view, this.fullOpacity));
       pass.draw(3);
       pass.end();
     }
@@ -909,7 +823,7 @@ export class Renderer {
       const key = patch.png;
       const resource: RasterBinding = {
         buffer,
-        group: this.groupFor(this.rasterLayout, buffer),
+        group: this.rasterGroup(buffer),
         refs: 0,
         release: () => {
           resource.refs--;
@@ -956,7 +870,7 @@ export class Renderer {
   destroy() {
     this.msaa = null;
     this.depth = null;
-    for (const gpu of this.layers.values()) gpu.destroy();
+    for (const gpu of this.layers.values()) gpu.destroy(this.device);
     for (const texture of this.owned) texture.destroy();
     this.endLive();
     this.dropFloat();
@@ -980,8 +894,7 @@ export class Renderer {
   private frame() {
     this.scheduled = false;
     if (!this.msaa || !this.depth) return;
-    this.fillUniform(this.uniform, this.view, this.width, this.height, this.dpr, true, true);
-    this.device.queue.writeBuffer(this.viewBuffer, 0, this.uniform);
+    this.fillView(this.viewData, this.view, this.width, this.height, this.dpr, true, true).upload(this.device);
     const commands = new DrawingCommands(this.device);
     const transient: GPUTexture[] = [];
     const shown: LayerGpu[] = [];
@@ -1073,22 +986,22 @@ export class Renderer {
           );
           view = shared;
         }
-        blend.layer(commands.current, view, gpu.opacityBuffer);
+        blend.layer(commands.current, view, gpu.blending.gpuBuffer(this.device));
       }
       pass = commands.current.beginRenderPass({
         colorAttachments: [{ view: target, clearValue: clear, loadOp: "clear", storeOp: "store" }],
       });
-      pass.setBindGroup(0, this.viewGroup);
       pass.setPipeline(this.screen.layer);
-      pass.setBindGroup(1, this.layerGroup(blend.view, this.fullOpacity));
+      pass.setBindGroup(0, this.layerGroup(blend.view, this.fullOpacity));
       pass.draw(3);
     } else {
       pass.setPipeline(this.screen.layer);
       for (const gpu of shown) {
-        pass.setBindGroup(1, gpu.target!.group);
+        pass.setBindGroup(0, gpu.target!.group);
         pass.draw(3);
       }
     }
+    pass.setBindGroup(0, this.viewGroup);
     if (this.overlayCount && this.overlayBuffer) {
       pass.setPipeline(this.screen.mark);
       pass.setVertexBuffer(0, this.overlayBuffer);
@@ -1201,8 +1114,7 @@ export class Renderer {
     };
     const compose = (pass: GPURenderPassEncoder, src: GPUBindGroup) => {
       pass.setPipeline(this.isolatePipeline());
-      pass.setBindGroup(0, group);
-      pass.setBindGroup(1, src);
+      pass.setBindGroup(0, src);
       pass.draw(3);
     };
     const draw = (
@@ -1276,8 +1188,7 @@ export class Renderer {
                 ],
               });
               save.setPipeline((this.offscreen ??= this.composites(LAYER_FORMAT)).layer);
-              save.setBindGroup(0, group);
-              save.setBindGroup(1, this.layerGroup(dst, this.fullOpacity));
+              save.setBindGroup(0, this.layerGroup(dst, this.fullOpacity));
               save.draw(3);
               save.end();
             }
@@ -1330,16 +1241,12 @@ export class Renderer {
 
   private isolatePipeline() {
     if (this.scopePipeline) return this.scopePipeline;
-    const module = this.device.createShaderModule({ code: compositeShader });
+    const shader = this.compositeShader;
     const over = { srcFactor: "one", dstFactor: "one-minus-src-alpha" } as const;
     return (this.scopePipeline = this.device.createRenderPipeline({
-      layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.viewLayout, this.textureLayout] }),
-      vertex: { module, entryPoint: "vs_full" },
-      fragment: {
-        module,
-        entryPoint: "fs_layer",
-        targets: [{ format: LAYER_FORMAT, blend: { color: over, alpha: over } }],
-      },
+      layout: shader.pipelineLayout,
+      vertex: shader.vertex,
+      fragment: { ...shader.fragment, targets: [{ format: LAYER_FORMAT, blend: { color: over, alpha: over } }] },
       primitive: { topology: "triangle-list" },
       multisample: { count: SAMPLES },
       depthStencil: { format: DEPTH_FORMAT, depthCompare: "always", depthWriteEnabled: false },
@@ -1449,30 +1356,30 @@ export class Renderer {
     gpu.capacity = capacity;
   }
 
-  private fillUniform(
-    u: Float32Array,
+  private fillView(
+    into: ViewWriter,
     view: View,
     w: number,
     h: number,
     dpr: number,
     screen: boolean,
     pattern: boolean,
-  ) {
+  ): ViewWriter {
     const s = view.zoom * dpr;
-    u.set([s * Math.cos(view.angle), s * Math.sin(view.angle), view.x * dpr, view.y * dpr, w, h, dpr, 0]);
-    u.set([...this.ink, 1, ...this.paper, 1], 8);
     const c = this.cursor;
-    u.set(screen && c.on ? [c.x * dpr, c.y * dpr, c.r * dpr, 1] : [0, 0, 0, 0], 16);
     const g = this.grid;
-    u.set([pattern ? g.opacity : 0, g.spacing, g.mode, 0], 20);
+    return into.setAll({
+      xform: [s * Math.cos(view.angle), s * Math.sin(view.angle), view.x * dpr, view.y * dpr],
+      size: [w, h, dpr, 0],
+      ink: [...this.ink, 1],
+      paper: [...this.paper, 1],
+      cursor: screen && c.on ? [c.x * dpr, c.y * dpr, c.r * dpr, 1] : [0, 0, 0, 0],
+      grid: [pattern ? g.opacity : 0, g.spacing, g.mode, 0],
+    });
   }
 
-  private uniformBuffer(size: number): GPUBuffer {
-    return this.device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  }
-
-  private groupFor(layout: GPUBindGroupLayout, buffer: GPUBuffer): GPUBindGroup {
-    return this.device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer } }] });
+  private rasterGroup(buffer: GPUBuffer): GPUBindGroup {
+    return this.imageShader.bindGroup("raster", { raster: buffer });
   }
 
   private layerGroup(view: GPUTextureView, opacity: GPUBuffer): GPUBindGroup {
@@ -1483,13 +1390,7 @@ export class Renderer {
     }
     const found = groups.get(opacity);
     if (found) return found;
-    const group = this.device.createBindGroup({
-      layout: this.textureLayout,
-      entries: [
-        { binding: 0, resource: view },
-        { binding: 1, resource: { buffer: opacity } },
-      ],
-    });
+    const group = this.compositeShader.bindGroup("composite", { layer: view, blending: opacity });
     groups.set(opacity, group);
     return group;
   }
@@ -1501,7 +1402,7 @@ export class Renderer {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     const view = texture.createView();
-    return { texture, view, group: this.layerGroup(view, gpu.opacityBuffer) };
+    return { texture, view, group: this.layerGroup(view, gpu.blending.gpuBuffer(this.device)) };
   }
 
   private attachments(w: number, h: number) {
@@ -1517,41 +1418,31 @@ export class Renderer {
   }
 
   private strokePipelines(locked = false): Record<Key, GPURenderPipeline> {
-    const module = this.device.createShaderModule({ code: strokeShader });
-    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.viewLayout, this.modelLayout] });
     const over = { srcFactor: "one", dstFactor: "one-minus-src-alpha" } as const;
     const erase = { srcFactor: "zero", dstFactor: "one-minus-src-alpha" } as const;
     const screen = { srcFactor: "one", dstFactor: "one-minus-src" } as const;
     const preserve = { srcFactor: "zero", dstFactor: "one" } as const;
     const atop = { srcFactor: "dst-alpha", dstFactor: "one-minus-src-alpha" } as const;
     const replace = { srcFactor: "one", dstFactor: "zero" } as const;
-    const make = (entryPoint: string, color: GPUBlendComponent, layered: boolean, alpha = color, instances = false) =>
-      this.device.createRenderPipeline({
-        layout:
-          entryPoint === "fs_image"
-            ? this.device.createPipelineLayout({
-                bindGroupLayouts: [this.viewLayout, this.modelLayout, this.rasterLayout],
-              })
-            : layout,
+    const vertices = strokeSet.structs.StrokeVertex.vertexLayout();
+    const dabs = strokeSet.structs.Dab.vertexLayout();
+    const make = (
+      entryPoint: StrokeFragment,
+      color: GPUBlendComponent,
+      layered: boolean,
+      alpha = color,
+      instances = false,
+    ) => {
+      const shader = entryPoint === "fsImage" ? this.imageShader : this.strokeShader;
+      return this.device.createRenderPipeline({
+        layout: shader.pipelineLayout,
         vertex: {
-          module,
-          entryPoint: instances ? "vs_dab" : "vs",
-          buffers: [
-            {
-              arrayStride: VERTEX_BYTES,
-              stepMode: instances ? "instance" : "vertex",
-              attributes: [
-                { format: "float32x2", offset: 0, shaderLocation: 0 },
-                { format: "snorm8x4", offset: 8, shaderLocation: 1 },
-                { format: "unorm8x4", offset: 12, shaderLocation: 2 },
-                { format: "float32", offset: 16, shaderLocation: 3 },
-                { format: "float32x2", offset: 20, shaderLocation: 4 },
-              ],
-            },
-          ],
+          module: shader.module,
+          entryPoint: instances ? "vsDab" : "vs",
+          buffers: [instances ? dabs : vertices],
         },
         fragment: {
-          module,
+          module: shader.module,
           entryPoint,
           targets: [
             {
@@ -1571,67 +1462,56 @@ export class Renderer {
         },
         multisample: { count: SAMPLES },
       });
+    };
     return {
-      image: make("fs_image", over, false),
-      spray: make("fs_spray", over, false, over, true),
-      airbrush: make("fs_airbrush", over, false, over, true),
-      smudge: make("fs_image", replace, false),
-      pen: make("fs_pen", over, false),
-      "pen+": make("fs_pen_layered", over, true),
-      brush: make("fs_brush", over, false),
-      "brush+": make("fs_brush_layered", over, true),
+      image: make("fsImage", over, false),
+      spray: make("fsSpray", over, false, over, true),
+      airbrush: make("fsAirbrush", over, false, over, true),
+      smudge: make("fsImage", replace, false),
+      pen: make("fsPen", over, false),
+      "pen+": make("fsPenLayered", over, true),
+      brush: make("fsBrush", over, false),
+      "brush+": make("fsBrushLayered", over, true),
       // Each stroke has its own depth: a marker or pencil stroke covers a sample once however
       // often it crosses itself, while a later stroke still layers over it.
-      marker: make("fs_marker", over, true),
-      "marker-glow": make("fs_marker_glow", screen, true, over),
-      pencil: make("fs_pencil", over, true),
-      eraser: make("fs_eraser", erase, false),
-      "eraser+": make("fs_eraser_layered", erase, true),
+      marker: make("fsMarker", over, true),
+      "marker-glow": make("fsMarkerGlow", screen, true, over),
+      pencil: make("fsPencil", over, true),
+      eraser: make("fsEraser", erase, false),
+      "eraser+": make("fsEraserLayered", erase, true),
     };
   }
 
   private composites(format: CanvasFormat): Composites {
-    const module = this.device.createShaderModule({ code: compositeShader });
-    const plain = this.device.createPipelineLayout({ bindGroupLayouts: [this.viewLayout] });
-    const textured = this.device.createPipelineLayout({ bindGroupLayouts: [this.viewLayout, this.textureLayout] });
+    const shader = this.overlayShader;
     const over = { srcFactor: "one", dstFactor: "one-minus-src-alpha" } as const;
     const target = { format, blend: { color: over, alpha: over } };
-    const make = (layout: GPUPipelineLayout, vertex: string, fragment: string) =>
+    const make = (vertex: "cover" | "vsRing" | "vsMark", fragment: "fsGrid" | "fsRing" | "fsMark") =>
       this.device.createRenderPipeline({
-        layout,
-        vertex: { module, entryPoint: vertex },
-        fragment: { module, entryPoint: fragment, targets: [target] },
+        layout: shader.pipelineLayout,
+        vertex: {
+          module: shader.module,
+          entryPoint: vertex,
+          buffers: vertex === "vsMark" ? [overlaySet.structs.Mark.vertexLayout()] : [],
+        },
+        fragment: { module: shader.module, entryPoint: fragment, targets: [target] },
         primitive: { topology: "triangle-list" },
       });
+    const layer = this.compositeShader;
     return {
-      layer: make(textured, "vs_full", "fs_layer"),
-      grid: make(plain, "vs_full", "fs_grid"),
-      ring: make(plain, "vs_ring", "fs_ring"),
-      mark: this.device.createRenderPipeline({
-        layout: plain,
-        vertex: {
-          module,
-          entryPoint: "vs_mark",
-          buffers: [
-            {
-              arrayStride: MARK_BYTES,
-              attributes: [
-                { format: "float32x2", offset: 0, shaderLocation: 0 },
-                { format: "float32x2", offset: 8, shaderLocation: 1 },
-                { format: "unorm8x4", offset: 16, shaderLocation: 2 },
-                { format: "unorm8x4", offset: 20, shaderLocation: 3 },
-                { format: "float32x4", offset: 24, shaderLocation: 4 },
-              ],
-            },
-          ],
-        },
-        fragment: { module, entryPoint: "fs_mark", targets: [target] },
+      layer: this.device.createRenderPipeline({
+        layout: layer.pipelineLayout,
+        vertex: layer.vertex,
+        fragment: { ...layer.fragment, targets: [target] },
         primitive: { topology: "triangle-list" },
       }),
+      grid: make("cover", "fsGrid"),
+      ring: make("vsRing", "fsRing"),
+      mark: make("vsMark", "fsMark"),
     };
   }
 }
 
-function modelData(m: Affine): Float32Array {
-  return new Float32Array([m[0], m[1], m[2], m[3], m[4], m[5], 0, 0]);
+function modelData(m: Affine, into: ModelWriter = strokeSet.structs.Model.writer()): ModelWriter {
+  return into.setAll({ m: [m[0], m[1], m[2], m[3]], t: [m[4], m[5], 0, 0] });
 }

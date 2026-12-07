@@ -1,13 +1,15 @@
-import { MARK_BYTES } from "./renderer";
+import overlaySet from "./shaders/overlay.slang";
 
 /** `[r, g, b, a]`, each 0–255. */
 export type Rgba = readonly [number, number, number, number];
 
+const Mark = overlaySet.structs.Mark;
+const unit = (c: Rgba) => c.map((v) => v / 255);
+
 /** Screen-space guides drawn over the canvas: lasso, selection frame, handles, symmetry axes. */
 export class Marks {
-  private bytes = new ArrayBuffer(MARK_BYTES * 1024);
-  private f32 = new Float32Array(this.bytes);
-  private u8 = new Uint8Array(this.bytes);
+  private bytes = new ArrayBuffer(Mark.size * 1024);
+  private writer = Mark.writer(this.bytes);
   private count = 0;
 
   reset() {
@@ -15,7 +17,7 @@ export class Marks {
   }
 
   view(): Uint8Array {
-    return new Uint8Array(this.bytes, 0, this.count * MARK_BYTES);
+    return new Uint8Array(this.bytes, 0, this.count * Mark.size);
   }
 
   line(x0: number, y0: number, x1: number, y1: number, width: number, color: Rgba, dash = 0, offset = 0) {
@@ -78,27 +80,20 @@ export class Marks {
     p1: number,
     p2: number,
   ) {
-    if ((this.count + 1) * MARK_BYTES > this.bytes.byteLength) this.grow();
-    const f = (this.count * MARK_BYTES) / 4;
-    const o = this.count * MARK_BYTES;
-    this.f32[f] = x;
-    this.f32[f + 1] = y;
-    this.f32[f + 2] = u;
-    this.f32[f + 3] = v;
-    this.u8.set(color, o + 16);
-    this.u8.set(fill, o + 20);
-    this.f32[f + 6] = kind;
-    this.f32[f + 7] = p1;
-    this.f32[f + 8] = p2;
-    this.f32[f + 9] = 0;
-    this.count++;
+    if (this.count === this.writer.count) this.grow();
+    this.writer.at(this.count++).setAll({
+      position: [x, y],
+      local: [u, v],
+      color: unit(color),
+      fill: unit(fill),
+      params: [kind, p1, p2, 0],
+    });
   }
 
   private grow() {
     const next = new ArrayBuffer(this.bytes.byteLength * 2);
-    new Uint8Array(next).set(this.u8);
+    new Uint8Array(next).set(new Uint8Array(this.bytes));
     this.bytes = next;
-    this.f32 = new Float32Array(next);
-    this.u8 = new Uint8Array(next);
+    this.writer = Mark.writer(next);
   }
 }

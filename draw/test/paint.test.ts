@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { meshOf } from "../src/renderer";
+import { meshOf } from "../src/meshes";
 import { floodContours } from "../src/bucket";
 import { insidePolygon, transformStroke, translate } from "../src/geometry";
 import { estimateStrokeVertices, LiveStroke, Mesh, tessellate, tessellatePages, VERTEX_BYTES } from "../src/ink";
