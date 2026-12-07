@@ -2,7 +2,7 @@
 // buffer contents) behind a small header, so a cached load is a read and a writeTexture or writeBuffer.
 
 /** Bumped whenever the bake code or the format changes what a file holds: older files are then deleted. */
-export const BAKE_VERSION = 3;
+export const BAKE_VERSION = 4;
 
 const MAGIC = 0x4d495346; // "FSIM"
 const HEADER_WORDS = 12;

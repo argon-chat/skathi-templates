@@ -6,9 +6,9 @@ declare const shader: ShaderDescriptor<
     readonly "pickKernel": { readonly stage: "compute"; readonly workgroupSize: readonly [1, 1, 1] };
   },
   {
-    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
+    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "sunViewProj": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
     readonly "Pick": Struct<{ "cursor": WgslType; "state": WgslType }, "Pick">;
-    readonly "SceneLook": Struct<{ "domain": WgslType; "grid": WgslType; "rock": WgslType; "rockAccent": WgslType; "bed": WgslType; "cracks": WgslType; "absorption": WgslType; "scatter": WgslType; "water": WgslType; "foam": WgslType; "lava": WgslType; "gloss": WgslType }, "SceneLook">;
+    readonly "SceneLook": Struct<{ "domain": WgslType; "grid": WgslType; "rock": WgslType; "rockAccent": WgslType; "bed": WgslType; "cracks": WgslType; "absorption": WgslType; "scatter": WgslType; "water": WgslType; "foam": WgslType; "lava": WgslType; "gloss": WgslType; "waves": WgslType }, "SceneLook">;
     readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "bed": WgslType; "basin": WgslType; "shelf": WgslType; "far": WgslType; "rocks": WgslType; "rockShape": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
   },
   {

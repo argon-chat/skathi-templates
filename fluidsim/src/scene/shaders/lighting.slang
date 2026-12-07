@@ -46,8 +46,8 @@ struct DeferredLighting : IFullscreenPass
     [SkUnfilterable] Texture2D<float4> normals;
     [SkUnfilterable] Texture2D<float4> emission;
     [SkUnfilterable] Texture2D<float> shadow;
-    /// Screen-space ambient occlusion, 1 open.
-    [SkUnfilterable] Texture2D<float> occlusion;
+    /// Ground-truth ambient occlusion: rgb the bent normal packed to 0..1, a how open (1 open).
+    [SkUnfilterable] Texture2D<float4> occlusion;
 
     float4 shade(PassInput input)
     {
@@ -70,22 +70,50 @@ struct DeferredLighting : IFullscreenPass
 
         if (material == MATERIAL_FAR_WATER)
         {
-            // Open sea: water-leaving light from deep below (a few percent of what falls on it, blue-green,
-            // brighter where the view grazes a wave's sunlit face), Fresnel sky reflection, sun glitter.
+            // Open sea. Light leaving the water: over shallows the sand shows through; over deep water only
+            // what the water scatters back, blue-green, deep blue offshore. Crests
+            // the sun shines through from behind glow with that scattered light. On top, the sky and its
+            // clouds by Fresnel, the sun's glitter with the roughness the filtered waves left, and foam.
+            float foam = g0.r;
+            float crest = g0.g;
+            float depth = g0.b * 12.0;
             float3 r = reflect(-v, n);
             r.y = abs(r.y);
             float fr;
-            float spec = ggxSpecular(n, v, l, 0.09, 0.02, fr);
-            float fv = 0.02 + 0.98 * pow(1.0 - saturate(dot(n, v)), 5.0);
-            float3 down = ambientIrradiance(frame.ambient, float3(0, 1, 0)) + sunLux * max(l.y, 0.0) * sun;
-            float crest = saturate(dot(n, normalize(float3(l.x, 0.0, l.z) + float3(0.0, 0.3, 0.0))) * 1.5 - 0.9);
-            float3 deep = look.scatter.rgb * (0.11 + crest * 0.25) * down / PI;
-            float3 lw = lerp(deep, skyRadiance(f, r), fv) + sunLux * spec * sun;
+            float spec = ggxSpecular(n, v, l, max(roughness, 0.02), 0.02, fr);
+            float nvw = saturate(dot(n, v));
+            float fv = 0.02 + 0.98 * pow(1.0 - nvw, 5.0);
+            // The same model as the simulated water, so the two match where they meet: sunlight absorbed on
+            // its slant down to wet sand, the sand absorbed along the view back up, in-scattering between.
+            float3 skyDown = ambientIrradiance(frame.ambient, float3(0, 1, 0));
+            float3 sigma = look.absorption.rgb;
+            // Where the view, bent by the waves, meets the sand: its ripples and the caustics on it.
+            float3 bent = refract(-v, n, 1.0 / look.absorption.w);
+            float3 seabed = p + bent * depth / max(-bent.y, 0.2);
+            float c = caustics(seabed, f.eye.w, look.water.y) * exp(-depth * 0.5);
+            float3 sunDown = sunLux * max(l.y, 0.0) * sun * exp(-sigma * depth / max(l.y, 0.25)) * (1.0 + c * look.water.x * 0.6);
+            float ripples = sin(dot(seabed.xz, float2(5.3, 2.1)) + Perlin.at(seabed.xz * 1.7) * 3.0) * 0.5 + 0.5;
+            float3 bed = look.bed.rgb * (0.85 + 0.15 * ripples) * (0.8 + 0.25 * (Perlin.at(seabed.xz * 0.6) * 0.5 + 0.5));
+            float3 sand = bed * (1.0 - look.water.z) * (sunDown + skyDown * exp(-sigma * depth * 1.6)) / PI;
+            float3 viewT = exp(-sigma * depth / max(v.y, 0.15));
+            float3 tint = lerp(look.scatter.rgb, float3(0.02, 0.13, 0.36), smoothstep(1.5, 9.0, depth));
+            float3 scatterLight = (sunLux * saturate(l.y + 0.2) * (0.35 + 0.65 * sun) * 0.22 + skyDown * 0.5) / PI;
+            float3 body = sand * viewT + tint * look.scatter.w * scatterLight * (1.0 - viewT);
+            float behind = pow(saturate(dot(-v, l) * 0.5 + 0.5), 4.0);
+            float3 glow = look.scatter.rgb * sunLux * sun / PI * crest * (0.04 + 0.5 * behind) * saturate(1.0 - n.y + 0.3);
+            body += glow * 0.35;
+            float3 lw = lerp(body, skyRadiance(f, normalize(r)), fv) + sunLux * spec * sun;
+            float3 foamLight = (sunLux * saturate(l.y) * sun + skyDown) / PI * 0.8;
+            lw = lerp(lw, foamLight, foam);
             return float4(lw * f.exposure.x, 1.0);
         }
 
         float3 base = g0.rgb;
-        float ao = g0.a * occlusion.Load(px);
+        float4 gtao = occlusion.Load(px);
+        float ao = g0.a * gtao.a;
+        // The bent normal points where the surface sees the most sky: ambient comes from there.
+        float3 bent = gtao.rgb * 2.0 - 1.0;
+        float3 ambientN = dot(bent, bent) > 0.25 ? normalize(lerp(n, normalize(bent), 0.7)) : n;
         float3 sunAtSurface = sunLux;
         float3 ambientTint = float3(1.0);
         float wetness = 0.0;
@@ -94,9 +122,12 @@ struct DeferredLighting : IFullscreenPass
             float top = fluidTop(world, p.xz);
             float under = top - p.y;
             wetness = saturate((under + 0.12) / 0.12);
-            // Rock the waves keep washing stays wet up to well above the still water line.
+            // Rock and sand stay wet up to where the water last reached, drying downward over seconds, and
+            // the shore the open sea washes is wet a little above its level.
+            float reached = wetLine(world, p.xz);
+            wetness = max(wetness, smoothstep(reached + 0.06, reached - 0.08, p.y));
             float sea = world.shape.far.x;
-            wetness = max(wetness, smoothstep(sea + 0.7, sea + 0.1, p.y) * step(length(p.xz), 60.0));
+            wetness = max(wetness, smoothstep(sea + 0.35, sea + 0.05, p.y) * step(length(p.xz), 60.0));
             if (under > 0.0)
             {
                 float3 sigma = look.absorption.rgb;
@@ -124,10 +155,13 @@ struct DeferredLighting : IFullscreenPass
 
         float nv = saturate(dot(n, v));
         float fAmbient = 0.04 + 0.96 * pow(1.0 - nv, 5.0) / (1.0 + 4.0 * roughness * roughness);
-        float3 irradiance = ambientIrradiance(frame.ambient, n);
+        float3 irradiance = ambientIrradiance(frame.ambient, ambientN);
         float3 r = reflect(-v, n);
-        float3 skyR = skyRadiance(f, normalize(float3(r.x, max(r.y, 0.02), r.z)));
-        float specOcclusion = saturate(ao * ao * (1.0 - roughness * 0.7));
+        float3 rUp = normalize(float3(r.x, max(r.y, 0.02), r.z));
+        // The sky as a rough surface reflects it: sharp when smooth, the probe's blur when rough.
+        float3 skyR = lerp(skyRadiance(f, rUp), ambientIrradiance(frame.ambient, rUp) / PI, saturate(roughness * 1.3));
+        // Specular occlusion (Lagarde): little sky reaches a rough reflection from inside a crease.
+        float specOcclusion = saturate(pow(nv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
         float3 ambient = (base / PI * irradiance * (1.0 - fAmbient) * ao + skyR * fAmbient * specOcclusion) * ambientTint;
         // Light bounced off the sunlit ground into shadowed rock, roughly.
         ambient += base / PI * look.bed.rgb * sunLux * 0.04 * saturate(-n.y * 0.5 + 0.5) * ao;

@@ -7,7 +7,7 @@ declare const shader: ShaderDescriptor<
     readonly "splatDepthFragment": { readonly stage: "fragment" };
   },
   {
-    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
+    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "sunViewProj": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
     readonly "Splat": Struct<{ "position": WgslType; "data": WgslType }, "Splat">;
     readonly "SplatParams": Struct<{ "size": WgslType; "target": WgslType }, "SplatParams">;
   },

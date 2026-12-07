@@ -2,7 +2,7 @@ import type { SceneSpec } from "./spec";
 
 const BOUNDS_MIN: [number, number, number] = [-7.5, -1.5, -6.5];
 const BOUNDS_MAX: [number, number, number] = [7.5, 5.5, 6.5];
-const PALM: [number, number, number] = [0.11, 0.19, 0.05];
+const PALM: [number, number, number] = [0.085, 0.15, 0.045];
 const BASALT: [number, number, number] = [0.07, 0.066, 0.062];
 
 const water: SceneSpec = {
@@ -31,8 +31,10 @@ const water: SceneSpec = {
       { centre: [2.1, 0.55, -1.5], radius: 0.75, scale: [1.2, 1.0, 0.9], roughness: 0.15 },
       { centre: [1.2, 0.35, 1.45], radius: 0.65, scale: [1.3, 0.9, 1.0], roughness: 0.12 },
       { centre: [-0.4, 0.05, 0.55], radius: 0.5, scale: [1.4, 0.8, 1.1], roughness: 0.1 },
-      { centre: [-1.6, 2.1, -2.6], radius: 1.4, scale: [1.7, 1.1, 0.8], roughness: 0.22 },
-      { centre: [1.2, 2.4, -2.9], radius: 1.6, scale: [1.5, 1.2, 0.8], roughness: 0.25 },
+      { centre: [-2.7, 0.75, -2.55], radius: 0.85, scale: [1.5, 1.0, 0.75], roughness: 0.2 },
+      { centre: [-0.3, 0.7, -2.5], radius: 0.7, scale: [1.4, 1.0, 0.8], roughness: 0.18 },
+      { centre: [-1.8, 1.4, -2.9], radius: 1.2, scale: [1.7, 1.0, 0.8], roughness: 0.22 },
+      { centre: [1.0, 1.7, -3.1], radius: 1.4, scale: [1.5, 1.1, 0.8], roughness: 0.25 },
       { centre: [3.6, 1.7, -1.9], radius: 1.3, scale: [0.9, 1.4, 1.1], roughness: 0.2 },
       { centre: [3.9, 1.3, 1.6], radius: 1.2, scale: [1.0, 1.2, 1.1], roughness: 0.2 },
       { centre: [-3.4, 1.4, 2.5], radius: 1.0, scale: [1.3, 1.0, 0.9], roughness: 0.2 },
@@ -98,11 +100,34 @@ const water: SceneSpec = {
     { kind: "palm", at: [4.9, -0.9], spread: 0.8, count: 2, scale: [0.9, 1.1], tint: PALM, lean: 0.25 },
     { kind: "palm", at: [0.8, -3.6], spread: 1.2, count: 2, scale: [0.85, 1.0], tint: PALM, lean: 0.2 },
     { kind: "palm", at: [-3.8, 3.6], spread: 1.0, count: 2, scale: [0.9, 1.0], tint: PALM, lean: 0.3 },
-    { kind: "shrub", at: [3.9, 2.7], spread: 1.3, count: 6, scale: [0.8, 1.5], tint: [0.09, 0.16, 0.05] },
+    { kind: "fern", at: [3.9, 2.7], spread: 1.3, count: 6, scale: [0.9, 1.4], tint: [0.08, 0.16, 0.05] },
     { kind: "shrub", at: [4.5, -1.7], spread: 0.9, count: 4, scale: [0.9, 1.4], tint: [0.09, 0.16, 0.05] },
     { kind: "shrub", at: [-1.6, -3.5], spread: 1.6, count: 5, scale: [0.9, 1.6], tint: [0.1, 0.15, 0.05] },
     { kind: "grass", at: [4.8, 3.0], spread: 2.4, count: 36, scale: [0.7, 1.3], tint: [0.34, 0.31, 0.15] },
     { kind: "grass", at: [2.6, -2.9], spread: 1.5, count: 14, scale: [0.7, 1.2], tint: [0.3, 0.3, 0.13] },
+    { kind: "fern", at: [4.3, 2.2], spread: 1.0, count: 4, scale: [0.8, 1.3], tint: [0.08, 0.17, 0.05] },
+    { kind: "fern", at: [4.4, -1.2], spread: 0.8, count: 3, scale: [0.8, 1.2], tint: [0.08, 0.17, 0.05] },
+    { kind: "fern", at: [-1.0, -3.4], spread: 1.2, count: 4, scale: [0.9, 1.3], tint: [0.08, 0.16, 0.05] },
+    { kind: "pebble", at: [0.2, 2.35], spread: 0.9, count: 4, scale: [0.45, 0.7], tint: [0.45, 0.42, 0.38] },
+    { kind: "pebble", at: [3.0, 1.8], spread: 0.6, count: 3, scale: [0.45, 0.7], tint: [0.4, 0.38, 0.35] },
+    {
+      kind: "seaweed",
+      at: [1.0, 2.1],
+      spread: 0.6,
+      count: 3,
+      scale: [0.9, 1.2],
+      tint: [0.13, 0.11, 0.04],
+      sink: 0.005,
+    },
+    {
+      kind: "seaweed",
+      at: [2.4, 2.15],
+      spread: 0.4,
+      count: 2,
+      scale: [0.9, 1.1],
+      tint: [0.12, 0.1, 0.04],
+      sink: 0.005,
+    },
     {
       kind: "driftwood",
       at: [3.6, 3.4],
@@ -123,7 +148,7 @@ const water: SceneSpec = {
     godRays: { intensity: 0.25 },
     colorAdjustments: { contrast: 0.12, saturation: 0.12, temperature: 0.05 },
   },
-  camera: { target: [2.4, 1.2, 1.0], yaw: -1.88, pitch: 0.16, distance: 7.4 },
+  camera: { target: [2.8, 0.9, 0.4], yaw: -1.55, pitch: 0.24, distance: 6.6 },
   hazeBase: 0,
 };
 

@@ -41,13 +41,15 @@ struct GridNode
 };
 
 /// What the renderer knows of a grid column: its top (cells × 256) and its hottest particle
-/// (temperature × 1000). `stamp` and `spare` pad it to 16 bytes and keep sk's layout probe happy.
+/// (temperature × 1000), and how high it reached lately. `stamp` pads it to 16 bytes and keeps sk's layout
+/// probe happy.
 struct Column
 {
     int stamp;
     Atomic<int> top;
     Atomic<int> heat;
-    int spare;
+    /// The highest the fluid reached lately (cells × 256), sinking slowly as the surface dries.
+    int wet;
 };
 
 /// `shed` counts the whitewater particles ever shed: the next goes to that slot modulo the capacity, over
@@ -582,6 +584,8 @@ void clearColumns(uint3 id : SV_DispatchThreadID)
     uint3 g = sim.params.grid.xyz;
     if (id.x >= g.x * g.z)
         return;
+    int reached = sim.columns[id.x].top.load();
+    sim.columns[id.x].wet = max(reached, sim.columns[id.x].wet - 2);
     sim.columns[id.x].top.store(-1);
     sim.columns[id.x].heat.store(0);
 }

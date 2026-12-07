@@ -4,6 +4,8 @@ export interface CameraMatrices {
   view: Mat4;
   proj: Mat4;
   viewProj: Mat4;
+  /** `viewProj` without the jitter: where points really are on screen, for reprojection. */
+  steadyViewProj: Mat4;
   invViewProj: Mat4;
   invProj: Mat4;
   eye: Vec3;
@@ -100,15 +102,20 @@ export class OrbitCamera {
     return true;
   }
 
-  matrices(aspect: number): CameraMatrices {
+  /** `jitter` shifts the projection by a fraction of a pixel, in clip units, for temporal anti-aliasing. */
+  matrices(aspect: number, jitter: [number, number] = [0, 0]): CameraMatrices {
     const eye = this.eye;
     const view = lookAt(eye, this.target, [0, 1, 0]);
-    const proj = perspective(this.fovY, aspect, this.near, this.far);
+    const steady = perspective(this.fovY, aspect, this.near, this.far);
+    const proj = steady.slice();
+    proj[8] = jitter[0];
+    proj[9] = jitter[1];
     const viewProj = multiply(proj, view);
     return {
       view,
       proj,
       viewProj,
+      steadyViewProj: multiply(steady, view),
       invViewProj: invert(viewProj),
       invProj: invert(proj),
       eye,

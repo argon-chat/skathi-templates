@@ -1,9 +1,9 @@
 // The frame, as an ordered list of graph passes (see README.md for the walk-through):
 //
-//   Fluid simulation → Ambient probe → G-buffer → Props → Sun shadows → Ambient occlusion (+ blur) →
-//   Deferred lighting → Sky → Colour pyramid → Fluid depth → Fluid thickness → Fluid smoothing →
-//   Whitewater foam → Fluid surface → Spray and embers → Whitewater spray → Fog → Pick →
-//   post stack (or the frame debugger's view) → canvas.
+//   Fluid simulation → Ambient probe → G-buffer → Props → Sun shadow map (props) → Sun shadows →
+//   Ambient occlusion (+ blur) → Deferred lighting → Sky → Colour pyramid → Fluid depth → Fluid thickness →
+//   Fluid smoothing → Whitewater foam → Fluid surface → Spray and embers → Whitewater spray → Fog → Pick →
+//   Temporal anti-aliasing → post stack (or the frame debugger's view) → canvas.
 
 import { GpuTimer, type GpuTimes } from "skathi:gpu";
 import { AmbientOcclusionPass } from "./gfx/ao";
@@ -19,6 +19,7 @@ import { PostStack } from "./gfx/post/stack";
 import { ColorPyramid } from "./gfx/pyramid";
 import { AmbientProbe, SkyPass } from "./gfx/sky";
 import { ScreenSpaceFluid, type SurfaceSettings } from "./gfx/ssfr";
+import { TemporalAntiAliasing } from "./gfx/taa";
 import { uploadVolume } from "./gfx/textures";
 import { defaultVolume, withOverrides, type Volume } from "./gfx/volume";
 import { FluidSurfacePass, PickPass, SprayPass, WhitewaterPass } from "./fluid/passes";
@@ -106,6 +107,7 @@ export class Renderer {
   readonly #fog: FogPass;
   readonly #pick: PickPass;
   readonly #post: PostStack;
+  readonly #taa: TemporalAntiAliasing;
   readonly #debug: DebugView;
   readonly #baker = new SceneBaker();
   #frameIndex = 0;
@@ -136,6 +138,7 @@ export class Renderer {
     this.#whitewater = new WhitewaterPass(device, this.#frame);
     this.#fog = new FogPass(device, this.#frame);
     this.#pick = new PickPass(device, this.#frame);
+    this.#taa = new TemporalAntiAliasing(device, this.#frame);
     this.#post = new PostStack(device, this.#frame);
     this.#debug = new DebugView(device);
   }
@@ -207,6 +210,7 @@ export class Renderer {
     this.volume = withOverrides(defaultVolume(), spec.volume);
     if (!options.keepCamera) this.camera.glideTo(spec.camera);
     this.#ambient.invalidate();
+    this.#taa.reset();
     old?.sim.destroy();
     old?.world.destroy();
     this.lastLoad = {
@@ -262,7 +266,8 @@ export class Renderer {
     const width = texture.width;
     const height = texture.height;
     this.camera.update(dt);
-    const camera = this.camera.matrices(width / height);
+    const jitter = this.#taa.jitter(this.#frameIndex, width, height);
+    const camera = this.camera.matrices(width / height, jitter);
     const volume = this.volume;
     const skyChanged = this.#frame.update({
       camera,
@@ -271,6 +276,8 @@ export class Renderer {
       time: (performance.now() - this.#started) / 1000,
       frameIndex: this.#frameIndex,
       volume,
+      jitter,
+      history: this.#taa.hasHistory,
     });
     if (skyChanged) this.#ambient.invalidate();
 
@@ -282,7 +289,7 @@ export class Renderer {
       return;
     }
     const { sim, world, spec } = s;
-    world.updateLook(sim.cell, sim.grid);
+    world.updateLook(sim.cell, sim.grid, sim.paddleX);
 
     sim.add(g, spec.material, spec.id, controls, {
       emitter: spec.emitter,
@@ -299,7 +306,13 @@ export class Renderer {
     };
     this.#gbuffer.add(g, world, names);
     this.#props.add(g, world, names);
-    this.#shadows.add(g, world, { depth: names.depth, normals: names.normals, target: "Sun shadows" });
+    this.#props.addShadowMap(g, world, "Sun shadow map");
+    this.#shadows.add(g, world, {
+      depth: names.depth,
+      normals: names.normals,
+      map: "Sun shadow map",
+      target: "Sun shadows",
+    });
     const ao = volume.ambientOcclusion;
     if (ao.enabled)
       this.#occlusion.add(g, { depth: names.depth, normals: names.normals, target: "Ambient occlusion" }, ao);
@@ -355,6 +368,7 @@ export class Renderer {
     }
     if (volume.fog.enabled) this.#fog.add(g, { depth: names.depth, overlay: "Fluid depth", target: "Lighting" });
     this.#pick.add(g, world, { sceneDepth: names.depth, fluidDepth: "Fluid depth" }, this.pointer);
+    const resolved = this.#taa.add(g, { color: "Lighting", depth: names.depth, fluidDepth: "Fluid depth" });
 
     const debugging = view.debugTarget !== "" && this.debugTargets.some((t) => t.name === view.debugTarget);
     const hdr = { on: this.hdr.active && view.hdr, peak: this.hdr.peak };
@@ -362,7 +376,7 @@ export class Renderer {
     this.#post.add(
       g,
       {
-        color: "Lighting",
+        color: resolved,
         depth: names.depth,
         output,
         present: !debugging,
@@ -426,6 +440,7 @@ export class Renderer {
     this.scene?.sim.destroy();
     this.scene?.world.destroy();
     this.#props.destroy();
+    this.#taa.destroy();
     this.#graph.destroy();
     this.timer.destroy();
     this.#frame.destroy();

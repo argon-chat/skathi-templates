@@ -48,10 +48,10 @@ export class SceneWorld {
     this.shape.setAll(shapeFields(this.spec.shape, STYLE[this.spec.id], this.obstacles)).upload(this.device);
   }
 
-  /** Rewrites the look after the panel changed it. */
-  updateLook(cell: number, grid: Vec3) {
+  /** Rewrites the look after the panel changed it, and where the wave paddle stands (world x). */
+  updateLook(cell: number, grid: Vec3, paddle?: number) {
     this.look
-      .setAll(lookFields(this.spec.look, STYLE[this.spec.id], this.spec.domainMin, cell, grid))
+      .setAll(lookFields(this.spec.look, STYLE[this.spec.id], this.spec.domainMin, cell, grid, paddle))
       .upload(this.device);
   }
 

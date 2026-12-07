@@ -32,8 +32,8 @@ const PARAM_STRIDE = 256;
 const MAX_SUBSTEPS = 8;
 /** Whitewater particles kept at once, how many a fully foamed particle sheds per solver unit, and how long one lasts (s). */
 export const WHITEWATER = 65536;
-const WHITEWATER_RATE = 0.8;
-const WHITEWATER_LIFE = 2.5;
+const WHITEWATER_RATE = 2.5;
+const WHITEWATER_LIFE = 5;
 
 /**
  * MLS-MPM on the GPU. Owns the particle and grid buffers, runs the substeps of a frame as one graph
@@ -64,6 +64,8 @@ export class Simulation {
   readonly #emit = new EmitAccumulator();
   readonly #pour = new EmitAccumulator();
   alive = 0;
+  /** World x of the wave paddle's face after the last step, -1e4 without waves. */
+  paddleX = -1e4;
   #reading = false;
 
   constructor(
@@ -197,6 +199,7 @@ export class Simulation {
         controls.waves && extras.waves
           ? paddle(t, extras.waves.amplitude, extras.waves.period, this.cell, unit, margin)
           : { x: 0, v: 0 };
+      this.paddleX = controls.waves && extras.waves ? this.domainMin[0]! + wave.x * this.cell : -1e4;
       const emitter = extras.emitter;
       // A source that never stops holds back once the domain is three quarters full, so the particle
       // count, and with it the solver's cost, stays bounded whatever drains away.

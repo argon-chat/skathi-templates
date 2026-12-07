@@ -67,27 +67,29 @@ public float groundHeight(SceneShape s, float2 xz, float octaves)
     return max(h, distantLand(s, xz));
 }
 
-/// Islands or hills far out, so the horizon has silhouettes: placed by the seed, 120 to 300 m away.
+/// One headland across the sea, for the water scene's horizon: a ridge that comes in from the right of
+/// the cove's view of the sea, rising inland, and ends toward the middle of the view in a sea cliff.
 public float distantLand(SceneShape s, float2 xz)
 {
-    float r2 = dot(xz, xz);
-    if (r2 < 80.0 * 80.0)
+    if (s.boundsMin.w > 0.5 || dot(xz, xz) < 100.0 * 100.0)
         return -1e4;
-    float best = -1e4;
-    for (int i = 0; i < 5; i++)
-    {
-        float a = s.boundsMax.w * 1.7 + float(i) * 1.9 + sin(float(i) * 3.1) * 0.6;
-        float dist = 130.0 + 35.0 * float(i) + 20.0 * sin(float(i) * 5.3 + s.boundsMax.w);
-        float2 c = float2(cos(a), sin(a)) * dist;
-        float radius = 28.0 + 14.0 * frac(sin(float(i) * 12.9 + s.boundsMax.w) * 43758.5);
-        float k = length(xz - c) / radius;
-        if (k > 1.6)
-            continue;
-        float ridge = fbm<Perlin>((xz - c) * 0.035 + float(i) * 7.0, 4.0);
-        float height = (9.0 + 9.0 * frac(float(i) * 0.618 + s.boundsMax.w * 0.1)) * (1.0 + ridge * 0.6);
-        best = max(best, s.bed.x - s.far.y - 1.0 + (height + s.far.y) * pow(saturate(1.0 - k * k), 1.4));
-    }
-    return best;
+    float2 tipAt = float2(235.0, 120.0);
+    float2 inland = float2(150.0, 330.0);
+    float2 ab = inland - tipAt;
+    float along = dot(xz - tipAt, ab) / dot(ab, ab);
+    float h = saturate(along);
+    float d = length(xz - tipAt - ab * h);
+    float width = lerp(26.0, 60.0, h);
+    float ridge = fbm<Perlin>(xz * 0.03 + 11.0, 5.0);
+    float k = d / width + 0.12 * ridge;
+    if (k > 1.4 || along < -0.12)
+        return -1e4;
+    float top = lerp(9.0, 26.0, smoothstep(0.0, 0.8, h)) * (1.0 + 0.3 * ridge);
+    // Cliffs where it meets the sea along its sides and at its tip, a rounded back on top.
+    float sides = smoothstep(1.05, 0.85, k);
+    float tip = smoothstep(-0.08, -0.01, along);
+    float crown = sqrt(saturate(1.0 - k * k * 0.8));
+    return lerp(s.far.x - 4.0, s.far.x + top * crown, sides * tip);
 }
 
 float ellipsoid(float3 p, float3 r)
@@ -113,11 +115,14 @@ public float rockDistance(SceneShape s, float3 p, float octaves)
     if (octaves > 0.0 && disp > 0.0 && d < disp * 2.0 + 0.2)
     {
         // Broad creases cut the blob into faces, finer noise roughens them, and thin strata band them.
+        // The bedding planes weather back unevenly: each layer ends in a ledge with an overhang under it.
         float3 q = p * 0.9 + s.boundsMax.w * 7.0;
         float creases = abs(Simplex.at(q * 0.8));
         float n = fbm<Simplex>(q * 1.6, octaves, 2.2, 0.45);
         float strata = sin(p.y * 11.0 + n * 2.0) * 0.5 + 0.5;
-        d += (creases * 0.9 - 0.25 + n * 0.45 + strata * 0.1) * disp;
+        float layer = p.y * 3.2 + n * 0.9 + Simplex.at(q * 0.35) * 0.8;
+        float ledge = smoothstep(0.6, 0.95, frac(layer)) - frac(layer) * 0.5;
+        d += (creases * 0.9 - 0.25 + n * 0.45 + strata * 0.1 - ledge * 0.35) * disp;
     }
     return d;
 }

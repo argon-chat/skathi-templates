@@ -39,6 +39,8 @@ public struct SceneLook
     public float4 lava;
     /// rgb: highlight tint for slime gloss; w: clearcoat strength.
     public float4 gloss;
+    /// x: world x of the wave paddle's face (-1e4 without one); the domain behind it is open sea.
+    public float4 waves;
 };
 
 public struct WorldBlock
@@ -102,6 +104,28 @@ public float3 lavaIlluminance(WorldBlock w, float3 p, float3 n)
         sum += lavaRadiance(l, float(column.z) / 1000.0) * patch * facing / dist2;
     }
     return sum;
+}
+
+/// How high the fluid reached lately above `xz` (world y), sinking as the surface dries; a large negative
+/// number outside the domain. Smoothed over the neighbouring columns.
+public float wetLine(WorldBlock w, float2 xz)
+{
+    SceneLook l = w.look;
+    float2 c = (xz - l.domain.xz) / l.domain.w - 0.5;
+    int2 cell = int2(floor(c));
+    if (any(cell < int2(-1)) || any(cell >= int2(l.grid.xz)))
+        return -1e4;
+    float2 f = c - float2(cell);
+    float sum = 0.0;
+    for (int i = 0; i < 4; i++)
+    {
+        int2 q = clamp(cell + int2(i & 1, i >> 1), int2(0), int2(l.grid.xz) - 1);
+        float y = l.domain.y + float(max(w.columns[uint(q.y) * l.grid.x + uint(q.x)].w, 0)) / 256.0 * l.domain.w;
+        float wx = (i & 1) != 0 ? f.x : 1.0 - f.x;
+        float wz = (i >> 1) != 0 ? f.y : 1.0 - f.y;
+        sum += y * wx * wz;
+    }
+    return sum + l.domain.w * 0.5;
 }
 
 /// The fluid's surface height (world y) above `xz`, or a large negative number where there is none.

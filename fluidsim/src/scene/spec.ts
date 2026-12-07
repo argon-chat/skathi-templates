@@ -160,7 +160,7 @@ export function shapeFields(shape: Shape, style: number, obstacles: readonly { c
 }
 
 /** The numbers of `SceneLook`. */
-export function lookFields(look: Look, style: number, domainMin: Vec3, cell: number, grid: Vec3) {
+export function lookFields(look: Look, style: number, domainMin: Vec3, cell: number, grid: Vec3, paddle = -1e4) {
   return {
     domain: [...domainMin, cell],
     grid: [...grid, style],
@@ -174,5 +174,6 @@ export function lookFields(look: Look, style: number, domainMin: Vec3, cell: num
     foam: [look.foam, look.foamBrightness, look.subsurface, look.refraction],
     lava: [look.lavaGlow, look.crustDarkness, look.crustScale, 0],
     gloss: [...look.gloss, look.clearcoat],
+    waves: [paddle, 0, 0, 0],
   };
 }

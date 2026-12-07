@@ -8,7 +8,7 @@ declare const shader: ShaderDescriptor<
   },
   {
     readonly "AoBlur": Struct<{ "direction": WgslType }, "AoBlur">;
-    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
+    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "sunViewProj": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
   },
   {
     readonly "aoBlur": "aoBlur" | "source" | "depth";

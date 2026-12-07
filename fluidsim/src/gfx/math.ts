@@ -51,6 +51,17 @@ export function perspective(fovY: number, aspect: number, near: number, far: num
   return m;
 }
 
+/** An orthographic projection of a box `halfWidth` × `halfHeight` wide, `near` to `far` down -z, depth 0 to 1. */
+export function orthographic(halfWidth: number, halfHeight: number, near: number, far: number): Mat4 {
+  const m = new Float32Array(16);
+  m[0] = 1 / halfWidth;
+  m[5] = 1 / halfHeight;
+  m[10] = -1 / (far - near);
+  m[14] = -near / (far - near);
+  m[15] = 1;
+  return m;
+}
+
 /** World to view: the camera at `eye` looking at `target`, view space looking down -z. */
 export function lookAt(eye: Vec3, target: Vec3, up: Vec3): Mat4 {
   const z = vec3.normalize(vec3.sub(eye, target));

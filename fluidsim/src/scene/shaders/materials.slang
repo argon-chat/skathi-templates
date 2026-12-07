@@ -91,7 +91,16 @@ public SurfaceSample surface(SceneLook look, SceneShape shape, uint material, fl
         return s;
     }
     float sea = shape.far.x;
-    if (material == MATERIAL_ROCK || (material == MATERIAL_GROUND && n.y < 0.72))
+    // Rock and sand are layered, not switched: rock shows on steep ground, sand settles on rock ledges low
+    // down, and where they meet the rock's own relief decides, so the edge follows its bumps and creases.
+    float rockHeight = large * 0.5 + 0.5 + fine * 0.35;
+    float steep = smoothstep(0.86, 0.6, n.y);
+    float ledge = smoothstep(0.7, 0.92, n.y) * smoothstep(0.45, 0.1, p.y - groundHeight(shape, p.xz, 2.0));
+    float cover = material == MATERIAL_ROCK ? 1.0 - ledge : steep;
+    float rockWeight = smoothstep(-0.08, 0.08, cover - 0.5 + (rockHeight - 0.55) * 0.7);
+    float3 rockAlbedo = float3(0.0);
+    float rockCavity = 1.0;
+    if (rockWeight > 0.0)
     {
         float bands = sin(p.y * 9.0 + large * 3.0 + fine * 0.8);
         float strata = smoothstep(0.75, 1.0, bands);
@@ -112,30 +121,32 @@ public SurfaceSample surface(SceneLook look, SceneShape shape, uint material, fl
             float barnacle = step(0.8, hash(floor(shell))) * smoothstep(0.42, 0.25, length(frac(shell) - 0.5)) * splash * (1.0 - weed);
             base = lerp(base, float3(0.55, 0.53, 0.48), barnacle * 0.7);
         }
-        s.albedo = base * (0.8 + 0.35 * fine);
-        s.roughness = look.rock.w;
-        s.cavity = saturate(0.6 + fine * 1.2) * (1.0 - saturate(crack) * 0.5);
-        s.relief = 0.75;
+        rockAlbedo = base * (0.8 + 0.35 * fine);
+        rockCavity = saturate(0.6 + fine * 1.2) * (1.0 - saturate(crack) * 0.5);
     }
-    else
+    float3 sandAlbedo = float3(0.0);
+    float sandCavity = 1.0;
+    float pebble = 0.0;
+    if (rockWeight < 1.0)
     {
         float ripples = sin(dot(p.xz, float2(5.3, 2.1)) + fine * 3.0) * 0.5 + 0.5;
         float grains = hash(floor(p.xz * 90.0));
-        float3 base = look.bed.rgb * (0.82 + 0.12 * ripples + 0.18 * fine + 0.1 * grains);
-        // Pebbles: a scatter of Worley cells, each its own shade, darker in the gaps between them.
-        Cell3 c = worley(float3(p.xz * 13.0, 0.0));
-        float present = step(0.55, float(c.id & 0xffffu) / 65535.0) * smoothstep(-0.2, 0.3, large);
-        float pebble = smoothstep(0.35, 0.15, c.f1) * present;
+        float3 base = look.bed.rgb * (0.86 + 0.08 * ripples + 0.12 * fine + 0.08 * grains);
+        // A few pebbles and shells, gathered in drifts: each its own shade, close to the sand's.
+        Cell3 c = worley(float3(p.xz * 11.0, 0.0));
+        float drift = smoothstep(0.1, 0.5, large);
+        float present = step(0.86 - drift * 0.12, float(c.id & 0xffffu) / 65535.0);
+        pebble = smoothstep(0.3, 0.16, c.f1) * present;
         float shade = float(c.id >> 16u) / 65535.0;
-        float3 stone = lerp(look.rock.rgb, look.bed.rgb, shade * 0.5) * (0.55 + 0.8 * frac(shade * 7.3));
+        float3 stone = shade > 0.7 ? float3(0.86, 0.82, 0.74) : lerp(look.rock.rgb * 1.6, look.bed.rgb, 0.4 + shade * 0.5);
         base = lerp(base, stone, pebble);
-        // Each pebble sits in a little hollow of its own shadow.
-        float ring = present * smoothstep(0.42, 0.3, c.f1) * (1.0 - pebble);
-        s.albedo = base;
-        s.roughness = look.bed.w;
-        s.cavity = saturate(0.8 + fine) * (1.0 - ring * 0.35);
-        s.relief = 0.35 + pebble * 0.4;
+        sandAlbedo = base;
+        sandCavity = saturate(0.85 + fine) * (1.0 - present * smoothstep(0.36, 0.28, c.f1) * (1.0 - pebble) * 0.25);
     }
+    s.albedo = lerp(sandAlbedo, rockAlbedo, rockWeight);
+    s.roughness = lerp(look.bed.w, look.rock.w, rockWeight);
+    s.cavity = lerp(sandCavity, rockCavity, rockWeight) * (1.0 - 0.25 * rockWeight * (1.0 - rockWeight) * 4.0);
+    s.relief = lerp(0.3 + pebble * 0.4, 0.75, rockWeight);
     if (style == 2u && material == MATERIAL_GROUND && look.cracks.w > 0.0)
     {
         float crack = cracksAt(p, n, 1.3);

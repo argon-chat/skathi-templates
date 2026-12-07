@@ -169,6 +169,17 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
     float foamAmount = th.y / thick;
     float temperature = th.z / thick;
     float coverage = smoothstep(0.0, 0.05, th.x);
+    if (look.grid.w == 0u)
+    {
+        // The simulated water hands over to the open sea at the domain's sides instead of ending in a wall.
+        float2 lo = look.domain.xz;
+        float2 hi = look.domain.xz + (float2(look.grid.xz) - 1.0) * look.domain.w;
+        float2 inside = min(p.xz - lo, hi - p.xz);
+        coverage *= smoothstep(0.08, 0.45, min(inside.x, inside.y));
+        // At the wave paddle the open sea, eased to this water's level there, takes over.
+        float mouth = smoothstep(1.6, 1.2, abs(p.z - (lo.y + hi.y) * 0.5));
+        coverage *= lerp(1.0, smoothstep(0.08, 0.6, p.x - look.waves.x), mouth);
+    }
 
     float time = f.eye.w;
     uint style = look.grid.w;
@@ -231,6 +242,9 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
     float2 refractUv = uvOf(f, p + bent * reach);
     if (sceneDistanceAt(f, refractUv) < fluidDist)
         refractUv = v.uv;
+    // Off the screen there is nothing to refract: a clamped edge row would smear into streaks.
+    float2 margin = min(refractUv, 1.0 - refractUv);
+    refractUv = lerp(v.uv, refractUv, saturate(min(margin.x, margin.y) * 25.0));
     float roughMip = style == 1u ? 2.5 : 0.6 + saturate(path * 0.3);
     float3 seen = behind(f, refractUv, min(roughMip, mips - 1.0));
 

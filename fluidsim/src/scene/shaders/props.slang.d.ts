@@ -4,13 +4,14 @@ import type { ShaderDescriptor, Struct, WgslType } from "skathi:gpu";
 declare const shader: ShaderDescriptor<
   {
     readonly "propVertex": { readonly stage: "vertex" };
+    readonly "propShadowVertex": { readonly stage: "vertex" };
     readonly "propFragment": { readonly stage: "fragment" };
   },
   {
-    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
+    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "sunViewProj": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
     readonly "PropInstance": Struct<{ "place": WgslType; "tint": WgslType; "shape": WgslType }, "PropInstance">;
     readonly "PropVertex": Struct<{ "position": WgslType; "normal": WgslType; "uv": WgslType }, "PropVertex">;
-    readonly "SceneLook": Struct<{ "domain": WgslType; "grid": WgslType; "rock": WgslType; "rockAccent": WgslType; "bed": WgslType; "cracks": WgslType; "absorption": WgslType; "scatter": WgslType; "water": WgslType; "foam": WgslType; "lava": WgslType; "gloss": WgslType }, "SceneLook">;
+    readonly "SceneLook": Struct<{ "domain": WgslType; "grid": WgslType; "rock": WgslType; "rockAccent": WgslType; "bed": WgslType; "cracks": WgslType; "absorption": WgslType; "scatter": WgslType; "water": WgslType; "foam": WgslType; "lava": WgslType; "gloss": WgslType; "waves": WgslType }, "SceneLook">;
     readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "bed": WgslType; "basin": WgslType; "shelf": WgslType; "far": WgslType; "rocks": WgslType; "rockShape": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
   },
   {

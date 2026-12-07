@@ -106,7 +106,7 @@ export class ScreenSpaceFluid {
         .setAll({
           direction: i % 2 === 0 ? [1, 0] : [0, 1],
           worldRadius: s.smoothing * pixelsPerMetre,
-          maxRadius: 40,
+          maxRadius: 28,
           range: s.range,
           fitPlane: i >= 2 ? 1 : 0,
         })

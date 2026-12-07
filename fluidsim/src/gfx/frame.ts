@@ -1,8 +1,19 @@
 import { loadShader } from "skathi:gpu";
 import skyPass from "./shaders/sky-pass.slang";
 import type { CameraMatrices } from "./camera";
-import { direction, transformPoint, vec3, type Vec3 } from "./math";
+import { direction, lookAt, multiply, orthographic, transformPoint, vec3, type Mat4, type Vec3 } from "./math";
 import { exposureScale, type Volume } from "./volume";
+
+/** What the sun's shadow map covers: a box this far around this point, and this deep along the sun. */
+export const SHADOW_MAP = { centre: [0.5, 1.5, 0] as Vec3, half: 11, depth: 60 };
+
+/** World to the sun's shadow map for a sun in direction `sun`. */
+export function sunViewProj(sun: Vec3): Mat4 {
+  const { centre, half, depth } = SHADOW_MAP;
+  const up: Vec3 = Math.abs(sun[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
+  const view = lookAt(vec3.add(centre, vec3.scale(sun, depth / 2)), centre, up);
+  return multiply(orthographic(half, half, 0, depth), view);
+}
 
 export interface FrameInputs {
   camera: CameraMatrices;
@@ -12,6 +23,10 @@ export interface FrameInputs {
   time: number;
   frameIndex: number;
   volume: Volume;
+  /** Sub-pixel offset of the projection, clip units. */
+  jitter: [number, number];
+  /** Whether last frame's image is still valid to blend with. */
+  history: boolean;
 }
 
 /** Linear-light RGB of a black body, scaled to a luminance of 1 (Tanner Helland's fit of the sRGB colour). */
@@ -50,6 +65,7 @@ export class FrameConstants {
   sunDir: Vec3 = [0, 1, 0];
   preExposure = 1;
   #skyKey = "";
+  #prev: Mat4 | null = null;
 
   constructor(private readonly device: GPUDevice) {
     this.ambient = device.createBuffer({
@@ -76,6 +92,10 @@ export class FrameConstants {
         view: camera.view,
         proj: camera.proj,
         invProj: camera.invProj,
+        prevViewProj: this.#prev ?? camera.steadyViewProj,
+        steadyViewProj: camera.steadyViewProj,
+        sunViewProj: sunViewProj(this.sunDir),
+        jitter: [...input.jitter, input.history ? 1 : 0, 0],
         eye: [...camera.eye, input.time],
         viewport: [input.width, input.height, 1 / input.width, 1 / input.height],
         exposure: [this.preExposure, volume.exposure.ev100, input.frameIndex, camera.near],
@@ -87,6 +107,7 @@ export class FrameConstants {
         fogAlbedo: [...fog.albedo, fog.enabled ? 1 : 0],
       })
       .upload(this.device);
+    this.#prev = camera.steadyViewProj;
     const key = JSON.stringify([sky, this.sunDir]);
     const changed = key !== this.#skyKey;
     this.#skyKey = key;

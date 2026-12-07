@@ -3,8 +3,8 @@
 // particle size on screen. Each tap is compared with the plane through the centre along this direction
 // rather than with the centre's depth, so a surface seen at a grazing angle, whose depth changes fast from
 // pixel to pixel, is smoothed as a whole instead of breaking into terraces. Taps behind that plane fade out
-// over `range`, as they belong to another surface; taps in front of it are pulled back to it, so
-// silhouettes stay put while the bumps of the spheres melt into one surface. Run horizontally then
+// over `range`, as they belong to another surface; taps just in front of it are pulled back to it, so
+// silhouettes stay put while the bumps of the spheres melt into one surface, and taps far in front fade. Run horizontally then
 // vertically, a few times: the first round against the centre's depth, to melt the spheres, the later
 // ones against the plane.
 
@@ -80,8 +80,11 @@ struct NarrowRangeFilter : IFullscreenPass
                     continue;
                 // A smooth falloff behind rather than a hard cut: where a wave's crest stands just in front
                 // of the water behind it, a cut that flips from column to column draws vertical streaks.
+                // Taps well in front belong to a surface that occludes this one, such as a crest seen from
+                // behind; pulling toward them draws streaks under its jagged edge, so they fade out too.
                 float behind = max(residual, 0.0) / range;
-                float wr = w * exp(-behind * behind);
+                float front = fitPlane > 0.5 ? max(-residual - range, 0.0) / range : 0.0;
+                float wr = w * exp(-behind * behind - front * front);
                 sum += max(residual, -range) * wr;
                 total += wr;
             }

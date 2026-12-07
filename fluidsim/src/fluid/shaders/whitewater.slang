@@ -53,11 +53,19 @@ WhitewaterVarying hidden(float2 c)
     return o;
 }
 
-WhitewaterVarying quad(Frame f, float3 centre, float2 c, float radius, float4 colour)
+/// A camera-facing quad around `centre`, drawn out along `flow` (world, cells per solver unit) the faster
+/// it moves: foam streaks with the current, spray flies in sheets and streaks.
+WhitewaterVarying quad(Frame f, float3 centre, float2 c, float radius, float4 colour, float3 flow, float pull)
 {
     WhitewaterVarying o;
     float3 v = viewPos(f, centre);
-    o.position = transform(f.proj, float4(v + float3(c * radius, 0.0), 1.0));
+    float2 along = transform(f.view, float4(flow, 0.0)).xy;
+    float speed = length(along);
+    float2 a = speed > 1e-4 ? along / speed : float2(1.0, 0.0);
+    float2 b = float2(-a.y, a.x);
+    float stretch = 1.0 + min(speed * pull, 3.0);
+    float2 offset = (a * c.x * stretch + b * c.y) * radius;
+    o.position = transform(f.proj, float4(v + float3(offset, 0.0), 1.0));
     o.corner = c;
     o.colour = colour;
     o.distance = length(centre - f.eye.xyz);
@@ -83,7 +91,7 @@ WhitewaterVarying sprayVertex(uint vertex : SV_VertexID, uint instance : SV_Inst
     float3 sky = ambientIrradiance(frame.ambient, float3(0.0, 1.0, 0.0));
     float3 light = (sunLux * 0.6 + sky) / 3.14159 * 0.9;
     float radius = whitewater.params.shape.x * (0.6 + 0.8 * frac(float(instance) * 0.618));
-    return quad(f, centre, c, radius, float4(light * f.exposure.x, 0.3 * life));
+    return quad(f, centre, c, radius, float4(light * f.exposure.x, 0.45 * life), w.velocity.xyz, 4.0);
 }
 
 [SkShader("fragment")]
@@ -114,7 +122,7 @@ WhitewaterVarying foamVertex(uint vertex : SV_VertexID, uint instance : SV_Insta
     float radius = whitewater.params.shape.y * (0.7 + 0.6 * frac(float(instance) * 0.754877));
     bool bubble = kind == 2u;
     float amount = whitewater.params.shape.z * life * (bubble ? 0.35 : 1.0);
-    return quad(f, centre, c, radius * (bubble ? 0.6 : 1.0), float4(bubble ? 1.0 : 0.0, 0.0, 0.0, amount));
+    return quad(f, centre, c, radius * (bubble ? 0.6 : 1.0), float4(bubble ? 1.0 : 0.0, 0.0, 0.0, amount), w.velocity.xyz, bubble ? 0.0 : 3.0);
 }
 
 [SkShader("fragment")]

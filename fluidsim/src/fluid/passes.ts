@@ -197,7 +197,7 @@ export class WhitewaterPass {
   ) {
     const t = graph.info(io.thickness);
     this.#foamParams
-      .setAll({ shape: [0.0, 0.16, 0.12, 0], target: [t.width, t.height, 1 / t.width, 1 / t.height] })
+      .setAll({ shape: [0.0, 0.16, 0.2, 0], target: [t.width, t.height, 1 / t.width, 1 / t.height] })
       .upload(this.device);
     graph.addPass({
       name: "Whitewater foam",

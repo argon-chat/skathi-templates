@@ -16,7 +16,7 @@ declare const shader: ShaderDescriptor<
     readonly "moveWhitewater": { readonly stage: "compute"; readonly workgroupSize: readonly [64, 1, 1] };
   },
   {
-    readonly "Column": Struct<{ "stamp": WgslType; "top": WgslType; "heat": WgslType; "spare": WgslType }, "Column">;
+    readonly "Column": Struct<{ "stamp": WgslType; "top": WgslType; "heat": WgslType; "wet": WgslType }, "Column">;
     readonly "Counters": Struct<{ "stamp": WgslType; "free": WgslType; "highWater": WgslType; "alive": WgslType; "spare0": WgslType; "shed": WgslType; "spare1": WgslType; "spare2": WgslType }, "Counters">;
     readonly "GridNode": Struct<{ "stamp": WgslType; "mass": WgslType; "vx": WgslType; "vy": WgslType; "vz": WgslType }, "GridNode">;
     readonly "Particle": Struct<{ "position": WgslType; "velocity": WgslType; "c0": WgslType; "c1": WgslType; "c2": WgslType; "f0": WgslType; "f1": WgslType; "f2": WgslType; "state": WgslType }, "Particle">;

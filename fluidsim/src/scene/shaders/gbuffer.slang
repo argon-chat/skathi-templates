@@ -12,6 +12,7 @@ import "../../gfx/shaders/frame.slang";
 import "terrain.slang";
 import "world.slang";
 import "materials.slang";
+import "ocean.slang";
 
 ParameterBlock<FrameBlock> frame;
 ParameterBlock<WorldBlock> world;
@@ -99,12 +100,16 @@ GBufferOut gbuffer(FullscreenVarying v)
     bool farWater = seaStyle && tSea > 0.0 && (!hit || tSea < t) && ro.y > sea;
     if (farWater)
     {
-        // Inside the simulated domain the sea is the simulated water; the plane only continues it outward.
+        // Inside the simulated domain the sea is the simulated water; the open sea only continues it
+        // outward, overlapping the band where the fluid surface fades out at the domain's edge.
         float2 at = (ro + rd * tSea).xz;
-        float inset = look.domain.w * 2.0;
+        float inset = 0.45;
         float2 lo = look.domain.xz + inset;
         float2 hi = look.domain.xz + (float2(look.grid.xz) - 1.0) * look.domain.w - inset;
-        farWater = any(at < lo) || any(at > hi);
+        // Behind the wave paddle the domain is empty: the sea goes on there too.
+        float midZ = (lo.y + hi.y) * 0.5;
+        bool behindPaddle = at.x < look.waves.x + inset && abs(at.y - midZ) < 1.4;
+        farWater = any(at < lo) || any(at > hi) || behindPaddle;
     }
     if (!hit && !farWater)
         discard;
@@ -115,22 +120,54 @@ GBufferOut gbuffer(FullscreenVarying v)
     float3 n;
     if (farWater)
     {
-        t = tSea;
-        p = ro + rd * t;
         float time = f.eye.w;
-        // A long swell rolling in from -x, wind chop over it, and ripples that fade out with distance.
-        float phase = dot(p.xz, float2(0.92, 0.38)) * 0.75 - time * 1.35;
-        float2 swell = float2(0.92, 0.38) * cos(phase) * 0.1;
-        float4 dn = Perlin.derivatives(float3(p.xz * 0.35, time * 0.25));
-        float4 dn2 = Perlin.derivatives(float3(p.xz * 1.3 + 4.0, time * 0.6));
-        float4 dn3 = Perlin.derivatives(float3(p.xz * 4.7 + 9.0, time * 1.3));
-        float fade = exp(-t * 0.012);
-        float fine = exp(-t * 0.06);
-        float2 slope = swell * exp(-t * 0.004) + (dn.yz * 0.1 + dn2.yz * 0.05) * fade + dn3.yz * 0.03 * fine;
-        n = normalize(float3(-slope.x, 1.0, -slope.y));
+        float2 heading = normalize(float2(0.92, 0.38));
+        t = tSea;
+        // Next to the simulated domain the sea's level eases to the simulated water's at its edge and its
+        // waves calm, so the two meet at one height instead of in a step.
+        float2 lo = look.domain.xz + 0.5;
+        float2 hi = look.domain.xz + (float2(look.grid.xz) - 1.0) * look.domain.w - 0.5;
+        float level = sea;
+        float calm = 0.0;
+        for (int k = 0; k < 2; k++)
+        {
+            float2 xz = (ro + rd * t).xz;
+            float2 edge = clamp(xz, lo, hi);
+            edge.x = clamp(max(edge.x, look.waves.x + 0.6), lo.x, hi.x);
+            float top = fluidTop(world, edge);
+            calm = top > -100.0 ? exp(-length(xz - edge) / 2.5) : 0.0;
+            level = lerp(sea, top, calm);
+            t = (level - ro.y) / rd.y;
+        }
+        float swell = 1.0 - calm * 0.8;
+        // Close by, the waves' height moves the surface: a few fixed-point steps onto the height field.
+        if (t < 60.0)
+        {
+            for (int r = 0; r < 3; r++)
+            {
+                float2 xz = (ro + rd * t).xz;
+                float h = oceanAt(xz, time, t * pixel * 4.0, heading, swell).height;
+                t = (level + h - ro.y) / rd.y;
+            }
+        }
+        if (t <= 0.0)
+            discard;
+        p = ro + rd * t;
+        float footprint = t * pixel / sqrt(max(abs(rd.y), 0.02));
+        OceanSample sea0 = oceanAt(p.xz, time, footprint, heading, swell);
+        n = sea0.normal;
+        // The sea floor keeps falling away offshore, so the sea turns from turquoise to deep blue.
+        float depth = level + sea0.height - groundHeight(s, p.xz, 3.0) + max(length(p.xz) - 9.0, 0.0) * 0.18;
+        // Whitecaps on the steepest crests, broken up; a lace of foam where the sea runs up the shore.
+        float breakup = fbm<Perlin>(float3(p.xz * 0.5, time * 0.08), 4.0) * 0.5 + 0.5;
+        float whitecap = smoothstep(0.7, 0.95, sea0.crest) * smoothstep(0.45, 0.75, breakup);
+        float swash = sin(depth * 9.0 - time * 1.6 + breakup * 4.0) * 0.5 + 0.5;
+        float lace = smoothstep(0.55, 0.7, fbm<Perlin>(float3(p.xz * 2.2, time * 0.25), 4.0) * 0.5 + 0.5 + swash * 0.25);
+        float shore = smoothstep(0.9, 0.05, depth) * lace + smoothstep(0.25, 0.0, depth) * 0.6;
+        float foam = saturate(max(whitecap, shore) * smoothstep(400.0, 120.0, t)) * (1.0 - calm);
         material = MATERIAL_FAR_WATER;
-        o.albedo = float4(0.0, 0.0, 0.0, 1.0);
-        o.normal = float4(encodeOctahedral(n), 0.05, float(material));
+        o.albedo = float4(foam, sea0.crest, saturate(depth / 12.0), 1.0);
+        o.normal = float4(encodeOctahedral(n), sea0.roughness, float(material));
         o.emission = float4(0.0);
     }
     else

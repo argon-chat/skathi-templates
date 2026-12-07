@@ -61,14 +61,24 @@ export class GBufferPass {
   }
 }
 
+/** Texels on a side of the sun's shadow map: about a centimetre each over its 22 m. */
+const SHADOW_MAP_SIZE = 2048;
+
+interface PropInstanceSet {
+  spec: SceneSpec;
+  buffer: GPUBuffer;
+  group: GPUBindGroup;
+  ranges: PropInstances["ranges"];
+}
+
 /** Scenery props drawn into the G-buffer after the marched scenery, with a depth test against it. */
 export class PropsPass {
   readonly #shader: LoadedShader<typeof propsShader>;
   readonly #pipeline: GPURenderPipeline;
+  readonly #shadowPipeline: GPURenderPipeline;
   readonly #mesh: PropMesh;
   readonly #vertices: GPUBuffer;
-  #instances: { spec: SceneSpec; buffer: GPUBuffer; group: GPUBindGroup; ranges: PropInstances["ranges"] } | null =
-    null;
+  #instances: PropInstanceSet | null = null;
 
   constructor(
     private readonly device: GPUDevice,
@@ -86,6 +96,19 @@ export class PropsPass {
       },
       primitive: { topology: "triangle-list", cullMode: "none" },
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+    });
+    this.#shadowPipeline = device.createRenderPipeline({
+      label: "props shadow map",
+      layout: this.#shader.pipelineLayout,
+      vertex: { module: this.#shader.module, entryPoint: "propShadowVertex" },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth32float",
+        depthWriteEnabled: true,
+        depthCompare: "less",
+        depthBias: 2,
+        depthBiasSlopeScale: 2,
+      },
     });
     this.#mesh = buildPropMesh();
     this.#vertices = device.createBuffer({
@@ -111,6 +134,18 @@ export class PropsPass {
     return this.#instances;
   }
 
+  #draw(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, world: SceneWorld, instances: PropInstanceSet) {
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.frame.group);
+    pass.setBindGroup(1, world.group);
+    pass.setBindGroup(2, instances.group);
+    for (const kind of PROP_KINDS) {
+      const mesh = this.#mesh.ranges[kind];
+      const inst = instances.ranges[kind];
+      if (inst.count > 0) pass.draw(mesh.count, inst.count, mesh.first, inst.first);
+    }
+  }
+
   add(graph: RenderGraph, world: SceneWorld, out: GBufferNames) {
     const instances = this.#instancesFor(world.spec);
     if (PROP_KINDS.every((k) => instances.ranges[k].count === 0)) return;
@@ -129,15 +164,41 @@ export class PropsPass {
           depthStencilAttachment: { view: ctx.view(out.depth), depthLoadOp: "load", depthStoreOp: "store" },
           ...ctx.timing(),
         });
-        pass.setPipeline(this.#pipeline);
-        pass.setBindGroup(0, this.frame.group);
-        pass.setBindGroup(1, world.group);
-        pass.setBindGroup(2, instances.group);
-        for (const kind of PROP_KINDS) {
-          const mesh = this.#mesh.ranges[kind];
-          const inst = instances.ranges[kind];
-          if (inst.count > 0) pass.draw(mesh.count, inst.count, mesh.first, inst.first);
-        }
+        this.#draw(pass, this.#pipeline, world, instances);
+        pass.end();
+      },
+    });
+  }
+
+  /**
+   * The sun's shadow map of the props: their depth seen from the sun over `SHADOW_MAP`'s box, which the
+   * shadow pass compares against. The ray-marched scenery is not in it; its shadows are traced.
+   */
+  addShadowMap(graph: RenderGraph, world: SceneWorld, target: string) {
+    graph.createTexture(target, {
+      format: "depth32float",
+      width: SHADOW_MAP_SIZE,
+      height: SHADOW_MAP_SIZE,
+      visual: "depth",
+    });
+    const instances = this.#instancesFor(world.spec);
+    graph.addPass({
+      name: "Sun shadow map (props)",
+      reads: [],
+      writes: [target],
+      run: (ctx) => {
+        const pass = ctx.encoder.beginRenderPass({
+          label: "props shadow map",
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: ctx.view(target),
+            depthClearValue: 1,
+            depthLoadOp: "clear",
+            depthStoreOp: "store",
+          },
+          ...ctx.timing(),
+        });
+        this.#draw(pass, this.#shadowPipeline, world, instances);
         pass.end();
       },
     });
@@ -159,17 +220,18 @@ export class ShadowPass {
     this.#pass = new FullscreenPass(device, loadShader(device, shadowShader), "sun shadows");
   }
 
-  add(graph: RenderGraph, world: SceneWorld, io: { depth: string; normals: string; target: string }) {
+  add(graph: RenderGraph, world: SceneWorld, io: { depth: string; normals: string; map: string; target: string }) {
     graph.createTexture(io.target, { format: "r8unorm", visual: "mask" });
     graph.addPass({
       name: "Sun shadows",
-      reads: [io.depth, io.normals],
+      reads: [io.depth, io.normals, io.map],
       writes: [io.target],
       run: (ctx) => {
         const depth = ctx.view(io.depth);
         const normals = ctx.view(io.normals);
-        const group = this.#pass.groups.get([depth, normals], () =>
-          this.#pass.shader.bindGroup("sunShadows", { depth, normals }),
+        const sunMap = ctx.view(io.map);
+        const group = this.#pass.groups.get([depth, normals, sunMap], () =>
+          this.#pass.shader.bindGroup("sunShadows", { depth, normals, sunMap }),
         );
         this.#pass.draw(
           ctx.encoder,
@@ -195,10 +257,10 @@ export class LightingPass {
     const open = device.createTexture({
       label: "no occlusion",
       size: [1, 1],
-      format: "r8unorm",
+      format: "rgba8unorm",
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
-    device.queue.writeTexture({ texture: open }, new Uint8Array([255]), {}, [1, 1]);
+    device.queue.writeTexture({ texture: open }, new Uint8Array([128, 128, 128, 255]), { bytesPerRow: 4 }, [1, 1]);
     this.#open = open.createView();
   }
 

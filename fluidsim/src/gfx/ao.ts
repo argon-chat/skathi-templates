@@ -12,7 +12,7 @@ export interface OcclusionSettings {
   strength: number;
 }
 
-/** Screen-space ambient occlusion and its depth-aware blur, between the G-buffer and lighting. */
+/** Ground-truth ambient occlusion with bent normals and its depth-aware blur, between the G-buffer and lighting. */
 export class AmbientOcclusionPass {
   readonly #ao: PassOf<typeof aoShader>;
   readonly #blur: PassOf<typeof blurShader>;
@@ -31,9 +31,9 @@ export class AmbientOcclusionPass {
 
   add(graph: RenderGraph, io: { depth: string; normals: string; target: string }, s: OcclusionSettings) {
     const raw = `${io.target} (raw)`;
-    graph.createTexture(raw, { format: "r8unorm", visual: "scalar" });
-    graph.createTexture(`${io.target} (half)`, { format: "r8unorm" });
-    graph.createTexture(io.target, { format: "r8unorm", visual: "scalar" });
+    graph.createTexture(raw, { format: "rgba8unorm", visual: "color" });
+    graph.createTexture(`${io.target} (half)`, { format: "rgba8unorm" });
+    graph.createTexture(io.target, { format: "rgba8unorm", visual: "color" });
     this.#settings.setAll({ settings: [s.radius, s.strength, 0, 0] }).upload(this.device);
     graph.addPass({
       name: "Ambient occlusion",
@@ -47,7 +47,7 @@ export class AmbientOcclusionPass {
         );
         this.#ao.draw(
           ctx.encoder,
-          [{ view: ctx.view(raw), format: "r8unorm" }],
+          [{ view: ctx.view(raw), format: "rgba8unorm" }],
           [group, this.frame.group],
           ctx.timing(),
         );
@@ -71,7 +71,7 @@ export class AmbientOcclusionPass {
           );
           this.#blur.draw(
             ctx.encoder,
-            [{ view: ctx.view(to), format: "r8unorm" }],
+            [{ view: ctx.view(to), format: "rgba8unorm" }],
             [group, this.frame.group],
             ctx.timing(),
           );
