@@ -87,7 +87,7 @@ WhitewaterVarying sprayVertex(uint vertex : SV_VertexID, uint instance : SV_Inst
         return hidden(c);
     float3 centre = look.domain.xyz + w.position.xyz * look.domain.w;
     float life = saturate(w.position.w * 4.0);
-    float3 sunLux = sunIlluminance(f);
+    float3 sunLux = sunIlluminance(frame);
     float3 sky = ambientIrradiance(frame.ambient, float3(0.0, 1.0, 0.0));
     float3 light = (sunLux * 0.6 + sky) / 3.14159 * 0.9;
     float radius = whitewater.params.shape.x * (0.6 + 0.8 * frac(float(instance) * 0.618));

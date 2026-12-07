@@ -8,9 +8,10 @@ import lightingShader from "./shaders/lighting.slang";
 import propsShader from "./shaders/props.slang";
 import sceneryShader from "./shaders/scenery.slang";
 import shadowShader from "./shaders/shadows.slang";
-import type { FrameConstants } from "../gfx/frame";
+import { CASCADE_COUNT } from "../gfx/cascades";
+import { SHADOW_CASCADES, type FrameConstants } from "../gfx/frame";
 import { boxInFrustum, frustumPlanes } from "../gfx/math";
-import { FullscreenPass, type PassOf } from "../gfx/fullscreen";
+import { FullscreenPass, samplers, type PassOf } from "../gfx/fullscreen";
 import type { RenderGraph } from "../gfx/graph";
 import { buildPropMesh, PROP_KINDS, scatterProps, type PropInstances, type PropMesh } from "./props";
 import type { SceneSpec } from "./spec";
@@ -84,7 +85,7 @@ export class SceneryPass {
     });
   }
 
-  #drawMeshes(pass: GPURenderPassEncoder, world: SceneWorld, planes: Float32Array | null) {
+  #drawMeshes(pass: GPURenderPassEncoder, world: SceneWorld, planes: Float32Array | null, instance = 0) {
     let triangles = 0;
     let total = 0;
     for (const mesh of [world.near, world.far]) {
@@ -93,7 +94,7 @@ export class SceneryPass {
       for (const c of mesh.chunks) {
         total += c.count / 3;
         if (planes && !boxInFrustum(planes, c.min, c.max)) continue;
-        pass.drawIndexed(c.count, 1, c.first);
+        pass.drawIndexed(c.count, 1, c.first, 0, instance);
         triangles += c.count / 3;
       }
     }
@@ -154,12 +155,13 @@ export class SceneryPass {
     });
   }
 
-  /** Draws the meshes into a shadow map pass that is already open. */
-  drawShadows(pass: GPURenderPassEncoder, world: SceneWorld) {
+  /** Draws the meshes into an open pass of shadow cascade `cascade`, culled against its box. */
+  drawShadows(pass: GPURenderPassEncoder, world: SceneWorld, cascade: number) {
     pass.setPipeline(this.#shadowPipeline);
     pass.setBindGroup(0, this.frame.group);
     pass.setBindGroup(1, world.group);
-    this.#drawMeshes(pass, world, null);
+    const m = this.frame.cascades[cascade];
+    this.#drawMeshes(pass, world, m ? frustumPlanes(m) : null, cascade);
   }
 }
 
@@ -197,8 +199,6 @@ export class OpenSeaPass {
   }
 }
 
-/** Texels on a side of the sun's shadow map: about a centimetre each over its 22 m. */
-const SHADOW_MAP_SIZE = 2048;
 
 interface PropInstanceSet {
   spec: SceneSpec;
@@ -214,6 +214,7 @@ export class PropsPass {
   readonly #shadowPipeline: GPURenderPipeline;
   readonly #mesh: PropMesh;
   readonly #vertices: GPUBuffer;
+  readonly #cascades: { texture: GPUTexture; layers: GPUTextureView[] };
   #instances: PropInstanceSet | null = null;
 
   constructor(
@@ -246,6 +247,18 @@ export class PropsPass {
         depthBiasSlopeScale: 2,
       },
     });
+    const texture = device.createTexture({
+      label: "sun shadow cascades",
+      size: [SHADOW_CASCADES.size, SHADOW_CASCADES.size, CASCADE_COUNT],
+      format: "depth32float",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.#cascades = {
+      texture,
+      layers: Array.from({ length: CASCADE_COUNT }, (_, i) =>
+        texture.createView({ dimension: "2d", baseArrayLayer: i, arrayLayerCount: 1 }),
+      ),
+    };
     this.#mesh = buildPropMesh();
     this.#vertices = device.createBuffer({
       label: "prop vertices",
@@ -270,7 +283,7 @@ export class PropsPass {
     return this.#instances;
   }
 
-  #draw(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, world: SceneWorld, instances: PropInstanceSet) {
+  #draw(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, world: SceneWorld, instances: PropInstanceSet, cascade = 0) {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.frame.group);
     pass.setBindGroup(1, world.group);
@@ -278,7 +291,7 @@ export class PropsPass {
     for (const kind of PROP_KINDS) {
       const mesh = this.#mesh.ranges[kind];
       const inst = instances.ranges[kind];
-      if (inst.count > 0) pass.draw(mesh.count, inst.count, mesh.first, inst.first);
+      if (inst.count > 0) pass.draw(mesh.count, inst.count, mesh.first, inst.first + (cascade << 16));
     }
   }
 
@@ -307,41 +320,39 @@ export class PropsPass {
   }
 
   /**
-   * The sun's shadow map of the scenery meshes and the props: their depth seen from the sun over
-   * `SHADOW_MAP`'s box, which the shadow pass compares against.
+   * The sun's shadow cascades of the scenery meshes and the props: their depth seen from the sun over
+   * each slice of the view, which the shadow pass compares against.
    */
   addShadowMap(graph: RenderGraph, world: SceneWorld, scenery: SceneryPass, target: string) {
-    graph.createTexture(target, {
-      format: "depth32float",
-      width: SHADOW_MAP_SIZE,
-      height: SHADOW_MAP_SIZE,
-      visual: "depth",
-    });
+    graph.importTexture(target, this.#cascades.texture);
     const instances = this.#instancesFor(world.spec);
     graph.addPass({
-      name: "Sun shadow map",
+      name: "Sun shadow cascades",
       reads: [],
       writes: [target],
       run: (ctx) => {
-        const pass = ctx.encoder.beginRenderPass({
-          label: "props shadow map",
-          colorAttachments: [],
-          depthStencilAttachment: {
-            view: ctx.view(target),
-            depthClearValue: 1,
-            depthLoadOp: "clear",
-            depthStoreOp: "store",
-          },
-          ...ctx.timing(),
-        });
-        scenery.drawShadows(pass, world);
-        this.#draw(pass, this.#shadowPipeline, world, instances);
-        pass.end();
+        for (let cascade = 0; cascade < CASCADE_COUNT; cascade++) {
+          const pass = ctx.encoder.beginRenderPass({
+            label: `shadow cascade ${cascade}`,
+            colorAttachments: [],
+            depthStencilAttachment: {
+              view: this.#cascades.layers[cascade]!,
+              depthClearValue: 1,
+              depthLoadOp: "clear",
+              depthStoreOp: "store",
+            },
+            ...(cascade === 0 ? ctx.timing() : {}),
+          });
+          scenery.drawShadows(pass, world, cascade);
+          this.#draw(pass, this.#shadowPipeline, world, instances, cascade);
+          pass.end();
+        }
       },
     });
   }
 
   destroy() {
+    this.#cascades.texture.destroy();
     this.#vertices.destroy();
     this.#instances?.buffer.destroy();
   }
@@ -387,7 +398,7 @@ export class LightingPass {
   readonly #open: GPUTextureView;
 
   constructor(
-    device: GPUDevice,
+    private readonly device: GPUDevice,
     private readonly frame: FrameConstants,
   ) {
     this.#pass = new FullscreenPass(device, loadShader(device, lightingShader), "deferred lighting");
@@ -405,13 +416,22 @@ export class LightingPass {
   add(
     graph: RenderGraph,
     world: SceneWorld,
-    io: GBufferNames & { shadow: string; gtao: string | null; target: string },
+    io: GBufferNames & { shadow: string; gtao: string | null; previous: string; target: string },
   ) {
     graph.createTexture(io.target, { format: "rgba16float", visual: "hdr" });
     const occlusion = io.gtao;
     graph.addPass({
       name: "Deferred lighting",
-      reads: [io.albedo, io.normals, io.emission, io.occlusion, io.depth, io.shadow, ...(occlusion ? [occlusion] : [])],
+      reads: [
+        io.albedo,
+        io.normals,
+        io.emission,
+        io.occlusion,
+        io.depth,
+        io.shadow,
+        io.previous,
+        ...(occlusion ? [occlusion] : []),
+      ],
       writes: [io.target],
       run: (ctx) => {
         const views = {
@@ -422,9 +442,10 @@ export class LightingPass {
           shadow: ctx.view(io.shadow),
           occlusion: occlusion ? ctx.view(occlusion) : this.#open,
           surface: ctx.view(io.occlusion),
+          previous: ctx.view(io.previous),
         };
         const group = this.#pass.groups.get(Object.values(views), () =>
-          this.#pass.shader.bindGroup("deferredLighting", views),
+          this.#pass.shader.bindGroup("deferredLighting", { ...views, linear: samplers(this.device).linear }),
         );
         this.#pass.draw(
           ctx.encoder,

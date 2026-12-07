@@ -130,7 +130,7 @@ const water: SceneSpec = {
     { kind: "driftwood", at: [5.9, 1.8], spread: 0.3, count: 1, scale: [0.8, 1.0], tint: [0.5, 0.46, 0.4], sink: 0.03 },
   ],
   volume: {
-    sky: { sunAzimuth: -130, sunElevation: 35, turbidity: 2.2, clouds: 0.45 },
+    sky: { sunAzimuth: -130, sunElevation: 35, turbidity: 2.2, clouds: 0.45, groundAlbedo: [0.46, 0.41, 0.33] },
     exposure: { ev100: 14.2 },
     fog: { density: 0.006, albedo: [0.75, 0.85, 0.95] },
     heatHaze: { enabled: false },
@@ -414,7 +414,7 @@ const lava: SceneSpec = {
   ],
   volume: {
     sky: { sunAzimuth: 25, sunElevation: 14, sunKelvin: 5800, sunIlluminance: 4000, turbidity: 2.6, clouds: 0.6 },
-    exposure: { ev100: 11.3 },
+    exposure: { ev100: 11.3, minEv: 8, maxEv: 11.8 },
     fog: { density: 0.008, albedo: [0.4, 0.33, 0.3], heightFalloff: 0.4, anisotropy: 0.3 },
     heatHaze: { enabled: true, strength: 3.5, height: 1.6 },
     underwater: { enabled: false },

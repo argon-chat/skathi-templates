@@ -33,7 +33,7 @@ import { recipeFields, SURFACE_SLOTS, SURFACES } from "./surfaces";
 import { buildMips, chainTexels, mipLevels } from "../gfx/texture-mips";
 import { redistance } from "../gfx/mesh/distance";
 import { GrowableF32, GrowableU32 } from "../gfx/mesh/growable";
-import { heightfieldMesh, type Heightfield } from "../gfx/mesh/heightfield";
+import { heightfieldMesh, seaMask, type Heightfield } from "../gfx/mesh/heightfield";
 import { surfaceNets, type Int3 } from "../gfx/mesh/isosurface";
 import { boundsOf, encodeMesh, interleave, type MeshChunk } from "../gfx/mesh/packed";
 import type { Vec3 } from "../gfx/math";
@@ -554,6 +554,11 @@ async function bake(request: BakeRequest): Promise<BakeResult> {
       return withMips(base, size);
     });
 
+    const { domainMin, cell: simCell, grid } = request.fill;
+    const sea = seaMask(hf, t.seaLevel, (x, z) =>
+      x > domainMin[0] && x < domainMin[0] + (grid[0] - 1) * simCell && z > domainMin[2] && z < domainMin[2] + (grid[2] - 1) * simCell,
+    );
+
     post("Ready", 1);
     const heights = land.slice().buffer;
     return {
@@ -563,6 +568,7 @@ async function bake(request: BakeRequest): Promise<BakeResult> {
       volumeMax,
       sdf: volumeHalves.buffer,
       heights,
+      sea: sea.buffer as ArrayBuffer,
       near,
       far,
       seeds: seeds.seeds.buffer as ArrayBuffer,
@@ -586,7 +592,7 @@ self.onmessage = async (event) => {
       return;
     }
     const reply = await bake(message);
-    self.postMessage(reply, [reply.sdf, reply.heights, reply.near.bytes, reply.far.bytes, reply.seeds, reply.surfaces.texels]);
+    self.postMessage(reply, [reply.sdf, reply.heights, reply.sea, reply.near.bytes, reply.far.bytes, reply.seeds, reply.surfaces.texels]);
   } catch (e) {
     self.postMessage({ id: message.id, error: e instanceof Error ? `${e.message}\n${e.stack ?? ""}` : String(e) });
   }

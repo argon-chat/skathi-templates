@@ -104,6 +104,7 @@ export class SceneWorld {
   readonly group: GPUBindGroup;
   readonly sdf: GPUTexture;
   readonly heights: GPUTexture;
+  readonly sea: GPUTexture;
   readonly near: SceneMesh;
   readonly far: SceneMesh;
   readonly volume: Box;
@@ -132,6 +133,13 @@ export class SceneWorld {
       HEIGHTFIELD.size,
     ]);
     [this.surfaceColour, this.surfaceDetail] = uploadSurfaces(device, baked.surfaces, spec.id);
+    this.sea = device.createTexture({
+      label: `${spec.id} sea mask`,
+      size: [HEIGHTFIELD.size, HEIGHTFIELD.size],
+      format: "r8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture({ texture: this.sea }, baked.sea, { bytesPerRow: HEIGHTFIELD.size }, [HEIGHTFIELD.size, HEIGHTFIELD.size]);
     this.near = new SceneMesh(device, baked.near, `${spec.id} near`);
     this.far = new SceneMesh(device, baked.far, `${spec.id} far`);
     this.writeShape();
@@ -144,6 +152,7 @@ export class SceneWorld {
         look: this.look,
         sdf: this.sdf.createView({ dimension: "3d" }),
         heights: this.heights.createView(),
+        sea: this.sea.createView(),
         linear: samplers(device).linear,
         columns,
         surfaceColour: this.surfaceColour.createView({ dimension: "2d-array" }),
@@ -170,6 +179,7 @@ export class SceneWorld {
   destroy() {
     this.sdf.destroy();
     this.heights.destroy();
+    this.sea.destroy();
     this.near.destroy();
     this.far.destroy();
     this.surfaceColour.destroy();

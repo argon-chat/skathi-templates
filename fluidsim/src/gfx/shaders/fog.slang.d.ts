@@ -7,11 +7,11 @@ declare const shader: ShaderDescriptor<
     readonly "heightFogFragment": { readonly stage: "fragment" };
   },
   {
-    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "sunViewProj": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
+    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "cascades": WgslType; "cascadeSplits": WgslType; "cascadeTexels": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
   },
   {
     readonly "heightFog": "depth" | "overlay";
-    readonly "frame": "view" | "ambient";
+    readonly "frame": "view" | "ambient" | "skyTables" | "skyView" | "environment" | "skySampler";
   },
   {
     readonly kind: "fullscreen";

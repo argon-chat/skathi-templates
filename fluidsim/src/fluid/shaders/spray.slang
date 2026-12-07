@@ -68,7 +68,7 @@ SprayVarying sprayVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceI
         if (look.grid.w == 0u || s.data.w >= fluid.params.size.z)
             return o;
         radius = s.position.w * (look.grid.w == 0u ? 0.32 : 0.55);
-        float3 sunLux = sunIlluminance(f);
+        float3 sunLux = sunIlluminance(frame);
         float3 sky = ambientIrradiance(frame.ambient, float3(0.0, 1.0, 0.0));
         float3 tint = look.grid.w == 0u ? float3(0.9, 0.97, 1.0) : look.scatter.rgb;
         light = tint * (sunLux * 0.5 + sky) / 3.14159;

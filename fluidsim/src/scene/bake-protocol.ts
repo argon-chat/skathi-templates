@@ -43,6 +43,8 @@ export interface BakeResult {
   sdf: ArrayBuffer;
   /** The height field as float32 samples, x fastest. */
   heights: ArrayBuffer;
+  /** Where the open sea is drawn: one byte per height sample, 255 for sea. */
+  sea: ArrayBuffer;
   /** The detailed meshes of the near box, and the land around it. */
   near: MeshBytes;
   far: MeshBytes;

@@ -68,6 +68,9 @@ public struct WorldBlock
     public Texture3D<float> sdf;
     /// The land's height (world y), r32float.
     [SkUnfilterable] public Texture2D<float> heights;
+    /// 1 where the open sea is drawn: below sea level and connected to the open water outside the
+    /// simulated domain, so hollows inland stay dry.
+    public Texture2D<float> sea;
     public SamplerState linear;
     /// Per grid column: y = the highest fluid particle (cells × 256, -1 where there is none), z = its
     /// hottest particle (temperature × 1000).
@@ -92,6 +95,14 @@ public float groundHeight(WorldBlock w, float2 xz)
     float c = w.heights.Load(int3(clamp(i + int2(0, 1), int2(0), hi), 0));
     float d = w.heights.Load(int3(clamp(i + int2(1, 1), int2(0), hi), 0));
     return lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
+}
+
+/// How much of the open sea covers `xz`, 0 to 1.
+public float seaCover(WorldBlock w, float2 xz)
+{
+    SceneShape s = w.shape;
+    float2 uv = (xz - s.heights.xy) / s.heights.z * (s.heights.w - 1.0) / s.heights.w + 0.5;
+    return w.sea.SampleLevel(w.linear, uv, 0.0);
 }
 
 /// The baked distance where the collision volume covers `p`, the height field beyond it.

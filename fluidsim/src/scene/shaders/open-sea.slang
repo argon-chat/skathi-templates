@@ -80,7 +80,7 @@ OpenSeaOut openSea(FullscreenVarying v)
         float2 hi = look.domain.xz + (float2(look.grid.xz) - 1.0) * look.domain.w - inset;
         float midZ = (lo.y + hi.y) * 0.5;
         bool behindPaddle = at.x < look.waves.x + inset && abs(at.y - midZ) < 1.4;
-        farWater = any(at < lo) || any(at > hi) || behindPaddle;
+        farWater = (any(at < lo) || any(at > hi) || behindPaddle) && seaCover(world, at) > 0.5;
     }
     if (!farWater && tObstacle < 0.0)
         discard;

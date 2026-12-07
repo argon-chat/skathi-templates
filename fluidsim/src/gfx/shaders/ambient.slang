@@ -1,17 +1,17 @@
-// Ambient probe. Reads: the sky model through the frame constants. Writes: nine spherical-harmonic
-// coefficients of the sky's radiance, which the lighting passes turn into diffuse sky light. Runs
-// only when the sky changes, before anything is lit (HDRP updates its ambient probe the same way).
+// Ambient probe. Reads: the captured sky cube. Writes: nine spherical-harmonic coefficients of the
+// sky's radiance into a staging buffer the frame copies into its own, which the lighting passes turn
+// into diffuse sky light. Runs only when the sky changes, before anything is lit (HDRP updates its
+// ambient probe the same way).
 
 import sk.gpu;
-import "frame.slang";
-import "sky.slang";
 
-static const uint SAMPLES = 1024u;
+static const uint SAMPLES = 2048u;
 
 [SkWorkgroup(9)]
 struct AmbientProbe : IComputeKernel
 {
-    ConstantBuffer<Frame> view;
+    TextureCube<float4> sky;
+    SamplerState linear;
     RWStructuredBuffer<float4> coefficients;
 
     void run(uint3 id)
@@ -19,7 +19,6 @@ struct AmbientProbe : IComputeKernel
         uint k = id.x;
         if (k >= 9u)
             return;
-        Frame f = view;
         float3 sum = float3(0.0);
         const float golden = 2.39996323;
         for (uint i = 0u; i < SAMPLES; i++)
@@ -33,7 +32,7 @@ struct AmbientProbe : IComputeKernel
                 1.092548 * d.y * d.z, 0.315392 * (3.0 * d.z * d.z - 1.0), 1.092548 * d.x * d.z,
                 0.546274 * (d.x * d.x - d.y * d.y)
             };
-            sum += skyRadiance(f, d) * basis[k];
+            sum += sky.SampleLevel(linear, d, 2.0).rgb * basis[k];
         }
         coefficients[k] = float4(sum * (4.0 * 3.14159265 / float(SAMPLES)), 0.0);
     }

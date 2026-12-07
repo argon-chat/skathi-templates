@@ -192,13 +192,13 @@ PropVarying propVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     return o;
 }
 
-/// The same vertex seen from the sun, for the shadow map.
+/// The same vertex seen from the sun. The shadow pass offsets the instances of cascade k by k << 16.
 [SkShader("vertex")]
 float4 propShadowVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID) : SV_Position
 {
     float3 n;
-    float3 p = placeVertex(props.vertices[vertex], props.instances[instance], frame.view.eye.w, n);
-    return transform(frame.view.sunViewProj, float4(p, 1.0));
+    float3 p = placeVertex(props.vertices[vertex], props.instances[instance & 0xffffu], frame.view.eye.w, n);
+    return transform(frame.view.cascades[instance >> 16u], float4(p, 1.0));
 }
 
 [SkShader("fragment")]

@@ -24,6 +24,42 @@ export function spacingOf(hf: Heightfield): number {
 }
 
 /** The height at world `x`, `z`, bilinear, clamped at the edges. */
+/**
+ * Which samples of `hf` the open sea covers: those below `level` reached from the field's border
+ * through samples below it, never entering `barrier(x, z)`. 255 where it does, 0 elsewhere.
+ */
+export function seaMask(hf: Heightfield, level: number, barrier: (x: number, z: number) => boolean): Uint8Array {
+  const n = hf.size;
+  const spacing = hf.extent / (n - 1);
+  const mask = new Uint8Array(n * n);
+  const queue = new Int32Array(n * n);
+  let head = 0;
+  let tail = 0;
+  const open = (i: number, j: number) => {
+    const k = j * n + i;
+    if (mask[k] || hf.data[k]! >= level) return;
+    if (barrier(hf.centre[0] + (i - (n - 1) / 2) * spacing, hf.centre[1] + (j - (n - 1) / 2) * spacing)) return;
+    mask[k] = 255;
+    queue[tail++] = k;
+  };
+  for (let i = 0; i < n; i++) {
+    open(i, 0);
+    open(i, n - 1);
+    open(0, i);
+    open(n - 1, i);
+  }
+  while (head < tail) {
+    const k = queue[head++]!;
+    const i = k % n;
+    const j = (k - i) / n;
+    if (i > 0) open(i - 1, j);
+    if (i < n - 1) open(i + 1, j);
+    if (j > 0) open(i, j - 1);
+    if (j < n - 1) open(i, j + 1);
+  }
+  return mask;
+}
+
 export function heightAt(hf: Heightfield, x: number, z: number): number {
   const s = spacingOf(hf);
   const gx = Math.min(Math.max((x - hf.centre[0]) / s + (hf.size - 1) / 2, 0), hf.size - 1.0001);

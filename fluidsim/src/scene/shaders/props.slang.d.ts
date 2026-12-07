@@ -8,15 +8,15 @@ declare const shader: ShaderDescriptor<
     readonly "propFragment": { readonly stage: "fragment" };
   },
   {
-    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "sunViewProj": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
+    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "cascades": WgslType; "cascadeSplits": WgslType; "cascadeTexels": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
     readonly "PropInstance": Struct<{ "place": WgslType; "tint": WgslType; "shape": WgslType }, "PropInstance">;
     readonly "PropVertex": Struct<{ "position": WgslType; "normal": WgslType; "uv": WgslType }, "PropVertex">;
     readonly "SceneLook": Struct<{ "domain": WgslType; "grid": WgslType; "rock": WgslType; "rockAccent": WgslType; "bed": WgslType; "cracks": WgslType; "absorption": WgslType; "scatter": WgslType; "water": WgslType; "foam": WgslType; "lava": WgslType; "gloss": WgslType; "waves": WgslType; "rockLayers": WgslType; "groundLayers": WgslType; "tiles": WgslType; "moreTiles": WgslType }, "SceneLook">;
     readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "heights": WgslType; "sea": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
   },
   {
-    readonly "frame": "view" | "ambient";
-    readonly "world": "shape" | "look" | "sdf" | "heights" | "linear" | "columns" | "surfaceColour" | "surfaceDetail" | "surfaceSampler";
+    readonly "frame": "view" | "ambient" | "skyTables" | "skyView" | "environment" | "skySampler";
+    readonly "world": "shape" | "look" | "sdf" | "heights" | "sea" | "linear" | "columns" | "surfaceColour" | "surfaceDetail" | "surfaceSampler";
     readonly "props": "vertices" | "instances";
   },
   null,

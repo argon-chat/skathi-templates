@@ -6,10 +6,15 @@ export type Rgb = [number, number, number];
 
 export const TONEMAPPERS = ["aces", "agx", "neutral", "none"] as const;
 export type Tonemapper = (typeof TONEMAPPERS)[number];
+export const EXPOSURE_MODES = ["automatic", "fixed"] as const;
+export type ExposureMode = (typeof EXPOSURE_MODES)[number];
 
 export interface Volume {
-  /** Fixed exposure as an EV100; compensation in stops on top of it. */
-  exposure: { ev100: number; compensation: number };
+  /**
+   * Automatic (a luminance histogram, kept between `minEv` and `maxEv`) or fixed at `ev100`; compensation
+   * in stops on top of either.
+   */
+  exposure: { mode: ExposureMode; ev100: number; compensation: number; minEv: number; maxEv: number };
   /** A directional sun (illuminance in lux) and the atmosphere it lights. */
   sky: {
     sunAzimuth: number;
@@ -57,7 +62,7 @@ export type VolumeOverrides = { [K in keyof Volume]?: Partial<Volume[K]> };
 
 export function defaultVolume(): Volume {
   return {
-    exposure: { ev100: 14, compensation: 0 },
+    exposure: { mode: "automatic", ev100: 14, compensation: 0, minEv: 9, maxEv: 15.5 },
     sky: {
       sunAzimuth: 35,
       sunElevation: 38,
@@ -109,8 +114,8 @@ export function withOverrides(base: Volume, overrides: VolumeOverrides): Volume 
 }
 
 /** The scale from scene luminance (cd/m²) to the pre-exposed values the lighting passes write: 1 / (1.2 · 2^EV100). */
-export function exposureScale(volume: Volume): number {
-  return 1 / (1.2 * Math.pow(2, volume.exposure.ev100 - volume.exposure.compensation));
+export function exposureScale(volume: Volume, ev100 = volume.exposure.ev100): number {
+  return 1 / (1.2 * Math.pow(2, ev100 - volume.exposure.compensation));
 }
 
 export type ParamKind = "number" | "color" | "toggle" | "choice";
@@ -164,7 +169,13 @@ export const VOLUME_SCHEMA: readonly ComponentSchema[] = [
   {
     id: "exposure",
     label: "Exposure",
-    params: [n("ev100", "EV100", 2, 17, 0.1), n("compensation", "Compensation", -4, 4, 0.1)],
+    params: [
+      { key: "mode", label: "Mode", kind: "choice", choices: EXPOSURE_MODES },
+      n("ev100", "Fixed EV100", 2, 17, 0.1),
+      n("compensation", "Compensation", -4, 4, 0.1),
+      n("minEv", "Lowest EV100", 2, 17, 0.1),
+      n("maxEv", "Highest EV100", 2, 17, 0.1),
+    ],
   },
   {
     id: "ambientOcclusion",

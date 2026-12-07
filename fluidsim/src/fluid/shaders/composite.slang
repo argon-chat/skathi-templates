@@ -108,7 +108,7 @@ float3 behind(Frame f, float2 uv, float mip)
 /// the sky elsewhere.
 float3 reflection(Frame f, float3 p, float3 r)
 {
-    float3 sky = skyRadiance(f, normalize(float3(r.x, max(r.y, 0.01), r.z))) * f.exposure.x;
+    float3 sky = skyRadiance(frame, normalize(float3(r.x, max(r.y, 0.01), r.z))) * f.exposure.x;
     if (surface.options.z <= 0.0)
         return sky;
     float t = 0.15;
@@ -197,7 +197,7 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
     }
 
     float3 l = f.sunDir.xyz;
-    float3 sunLux = sunIlluminance(f);
+    float3 sunLux = sunIlluminance(frame);
     float shadow = sunVisibility(p + n * 0.02, l);
     float3 skyLux = ambientIrradiance(frame.ambient, n);
     float nv = saturate(dot(n, toEye));
@@ -264,7 +264,7 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
     {
         float cosT = sqrt(max(1.0 - (1.0 - nv * nv) * ior * ior, 0.0));
         float tir = cosT <= 0.0 ? 1.0 : fresnel(cosT, f0);
-        colour = lerp(skyRadiance(f, refract(-toEye, -n, ior)) * f.exposure.x * transmit, through, tir);
+        colour = lerp(skyRadiance(frame, refract(-toEye, -n, ior)) * f.exposure.x * transmit, through, tir);
         return float4(colour, 1.0);
     }
 

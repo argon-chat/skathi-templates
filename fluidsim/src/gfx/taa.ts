@@ -63,6 +63,12 @@ export class TemporalAntiAliasing {
     this.#valid = false;
   }
 
+  /** Last frame's resolved image, for passes before the resolve that reproject it. */
+  previous(graph: RenderGraph): string {
+    this.#ensure(graph.width, graph.height);
+    return graph.importTexture("Previous frame", this.#images[this.#index]!);
+  }
+
   /** Adds the resolve; returns the name of the resolved image. */
   add(graph: RenderGraph, io: { color: string; depth: string; fluidDepth: string }): string {
     this.#ensure(graph.width, graph.height);

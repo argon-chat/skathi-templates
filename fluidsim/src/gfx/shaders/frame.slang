@@ -19,8 +19,12 @@ public struct Frame
     public float4x4 prevViewProj;
     /// This frame's view-projection without its jitter.
     public float4x4 steadyViewProj;
-    /// World to the sun's shadow map: an orthographic view down the sun's direction over the scene.
-    public float4x4 sunViewProj;
+    /// World to each of the sun's shadow cascades: orthographic views down the sun's direction.
+    public float4x4 cascades[4];
+    /// Far edge of each cascade (view distance, m).
+    public float4 cascadeSplits;
+    /// World size (m) of a texel of each cascade.
+    public float4 cascadeTexels;
     /// xy: this frame's sub-pixel jitter in clip units; z: 1 when last frame's image can be reused; w: last frame's time (s).
     public float4 jitter;
     /// xyz: camera position in world space; w: time in seconds.
@@ -43,12 +47,19 @@ public struct Frame
     public float4 fogAlbedo;
 };
 
-/// Declared as `ParameterBlock<FrameBlock> frame;`: `frame.view.eye`, `ambientIrradiance(frame.ambient, n)`.
+/// Declared as `ParameterBlock<FrameBlock> frame;`: `frame.view.eye`, `ambientIrradiance(frame.ambient, n)`,
+/// `skyRadiance(frame, dir)`.
 public struct FrameBlock
 {
     public ConstantBuffer<Frame> view;
     /// Nine RGB spherical-harmonic coefficients of the sky's radiance, xyz used.
     public StructuredBuffer<float4> ambient;
+    /// The transmittance LUT over the split-sum BRDF (`atmosphere.slang`, `SKY_TABLES_SIZE`).
+    public Texture2D<float4> skyTables;
+    public Texture2D<float4> skyView;
+    /// The sky's radiance prefiltered for GGX: mip k for roughness k / 5.
+    public TextureCube<float4> environment;
+    public SamplerState skySampler;
 };
 
 /// `m` applied to `v`. The struct writer stores matrices column by column, as WGSL reads them, so a

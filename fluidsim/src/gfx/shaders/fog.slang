@@ -31,14 +31,11 @@ struct HeightFog : IFullscreenPass
             return float4(0.0, 0.0, 0.0, 1.0);
         float3 to = f.eye.xyz + dir * dist;
         float3 skyLux = ambientIrradiance(frame.ambient, float3(0.0, 1.0, 0.0));
-        float4 fog = heightFog(f, f.eye.xyz, to, sunIlluminance(f), skyLux);
-        // Aerial perspective: distant land and sea fade into the sky at the horizon, losing contrast
-        // and colour to the haze, blue more than red.
-        float3 haze = exp(-dist * float3(0.55, 0.65, 0.8) / 1400.0);
-        float3 horizon = skyRadiance(f, normalize(float3(dir.x, max(dir.y, 0.015), dir.z))) * f.exposure.x;
-        float3 air = horizon * (1.0 - haze);
-        float keep = dot(haze, float3(0.2126, 0.7152, 0.0722));
-        return float4(fog.rgb + air * fog.a, fog.a * keep);
+        float4 fog = heightFog(f, f.eye.xyz, to, sunIlluminance(frame), skyLux);
+        // Aerial perspective: the air between the camera and the surface scatters sky light into the
+        // ray and dims what is behind, blue more than red, so distant land fades toward the horizon.
+        float4 air = aerialPerspective(frame, dir, dist);
+        return float4(fog.rgb + air.rgb * f.exposure.x * fog.a, fog.a * air.a);
     }
 };
 

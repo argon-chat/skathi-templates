@@ -49,11 +49,11 @@ SceneryVarying sceneryVertex(SceneryVertex v)
     return o;
 }
 
-/// The same vertex seen from the sun, for its shadow map.
+/// The same vertex seen from the sun, for the shadow cascade drawn as instance `cascade`.
 [SkShader("vertex")]
-float4 sceneryShadowVertex(SceneryVertex v) : SV_Position
+float4 sceneryShadowVertex(SceneryVertex v, uint cascade : SV_InstanceID) : SV_Position
 {
-    return transform(frame.view.sunViewProj, float4(v.position, 1.0));
+    return transform(frame.view.cascades[cascade], float4(v.position, 1.0));
 }
 
 float tileOf(SceneLook look, float layer)

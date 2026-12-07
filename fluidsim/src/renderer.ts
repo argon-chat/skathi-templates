@@ -17,9 +17,10 @@ import { HdrOutput } from "./gfx/hdr";
 import { FramePacer } from "./gfx/pacer";
 import { PostStack } from "./gfx/post/stack";
 import { ColorPyramid } from "./gfx/pyramid";
-import { AmbientProbe, SkyPass } from "./gfx/sky";
+import { SkyLighting, SkyPass } from "./gfx/sky";
 import { ScreenSpaceFluid, type SurfaceSettings } from "./gfx/ssfr";
 import { TemporalAntiAliasing } from "./gfx/taa";
+import { AutoExposure } from "./gfx/auto-exposure";
 import { defaultVolume, withOverrides, type Volume } from "./gfx/volume";
 import { FluidSurfacePass, PickPass, SprayPass, WhitewaterPass } from "./fluid/passes";
 import { Simulation, WHITEWATER, type SimControls } from "./fluid/simulation";
@@ -98,7 +99,7 @@ export class Renderer {
 
   readonly #graph: RenderGraph;
   readonly #frame: FrameConstants;
-  readonly #ambient: AmbientProbe;
+  readonly #ambient: SkyLighting;
   readonly #scenery: SceneryPass;
   readonly #openSea: OpenSeaPass;
   readonly #props: PropsPass;
@@ -115,6 +116,7 @@ export class Renderer {
   readonly #pick: PickPass;
   readonly #post: PostStack;
   readonly #taa: TemporalAntiAliasing;
+  readonly #exposure: AutoExposure;
   readonly #debug: DebugView;
   readonly #baker = new SceneBaker();
   #frameIndex = 0;
@@ -131,7 +133,7 @@ export class Renderer {
     this.timer = new GpuTimer(device, { passes: 96 });
     this.#graph = new RenderGraph(device);
     this.#frame = new FrameConstants(device);
-    this.#ambient = new AmbientProbe(device, this.#frame);
+    this.#ambient = new SkyLighting(device, this.#frame);
     this.#scenery = new SceneryPass(device, this.#frame);
     this.#openSea = new OpenSeaPass(device, this.#frame);
     this.#props = new PropsPass(device, this.#frame);
@@ -147,6 +149,7 @@ export class Renderer {
     this.#fog = new FogPass(device, this.#frame);
     this.#pick = new PickPass(device, this.#frame);
     this.#taa = new TemporalAntiAliasing(device, this.#frame);
+    this.#exposure = new AutoExposure(device);
     this.#post = new PostStack(device, this.#frame);
     this.#debug = new DebugView(device);
   }
@@ -223,6 +226,7 @@ export class Renderer {
     if (!options.keepCamera) this.camera.glideTo(spec.camera);
     this.#ambient.invalidate();
     this.#taa.reset();
+    this.#exposure.reset();
     old?.sim.destroy();
     old?.world.destroy();
     this.lastLoad = {
@@ -289,8 +293,10 @@ export class Renderer {
       width,
       height,
       time: (performance.now() - this.#started) / 1000,
+      fovY: this.camera.fovY,
       frameIndex: this.#frameIndex,
       volume,
+      ev100: this.#exposure.ev100(volume, dt),
       jitter,
       history: this.#taa.hasHistory,
     });
@@ -324,11 +330,11 @@ export class Renderer {
     this.#scenery.add(g, world, names);
     this.#props.add(g, world, names);
     this.#openSea.add(g, world, names);
-    this.#props.addShadowMap(g, world, this.#scenery, "Sun shadow map");
+    this.#props.addShadowMap(g, world, this.#scenery, "Sun shadow cascades");
     this.#shadows.add(g, world, {
       depth: names.depth,
       normals: names.normals,
-      map: "Sun shadow map",
+      map: "Sun shadow cascades",
       target: "Sun shadows",
     });
     const ao = volume.ambientOcclusion;
@@ -338,6 +344,7 @@ export class Renderer {
       ...names,
       shadow: "Sun shadows",
       gtao: ao.enabled ? "Ambient occlusion" : null,
+      previous: this.#taa.previous(g),
       target: "Lighting",
     });
     this.#sky.add(g, { depth: names.depth, target: "Lighting" });
@@ -384,9 +391,10 @@ export class Renderer {
         target: "Lighting",
       });
     }
-    if (volume.fog.enabled) this.#fog.add(g, { depth: names.depth, overlay: "Fluid depth", target: "Lighting" });
+    this.#fog.add(g, { depth: names.depth, overlay: "Fluid depth", target: "Lighting" });
     this.#pick.add(g, world, { sceneDepth: names.depth, fluidDepth: "Fluid depth" }, this.pointer);
     const resolved = this.#taa.add(g, { color: "Lighting", depth: names.depth, fluidDepth: "Fluid depth" });
+    this.#exposure.add(g, resolved, volume, this.#frame.preExposure);
 
     const debugging = view.debugTarget !== "" && this.debugTargets.some((t) => t.name === view.debugTarget);
     const hdr = { on: this.hdr.active && view.hdr, peak: this.hdr.peak };
@@ -423,6 +431,7 @@ export class Renderer {
     this.timer.resolve(encoder);
     this.device.queue.submit([encoder.finish()]);
     this.#pacer.submitted(this.device.queue);
+    if (volume.exposure.mode === "automatic") this.#exposure.poll();
     void this.timer.collect();
     if (this.#frameIndex % 15 === 0) sim.poll();
     this.pointer.lastX = this.pointer.x;
@@ -459,6 +468,8 @@ export class Renderer {
     this.scene?.world.destroy();
     this.#props.destroy();
     this.#taa.destroy();
+    this.#exposure.destroy();
+    this.#ambient.destroy();
     this.#graph.destroy();
     this.timer.destroy();
     this.#frame.destroy();

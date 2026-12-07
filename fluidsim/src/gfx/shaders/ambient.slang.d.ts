@@ -6,10 +6,9 @@ declare const shader: ShaderDescriptor<
     readonly "ambientProbeKernel": { readonly stage: "compute"; readonly workgroupSize: readonly [9, 1, 1] };
   },
   {
-    readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "sunViewProj": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
   },
   {
-    readonly "ambientProbe": "view" | "coefficients";
+    readonly "ambientProbe": "sky" | "linear" | "coefficients";
   },
   {
     readonly kind: "compute";
@@ -18,7 +17,6 @@ declare const shader: ShaderDescriptor<
     readonly workgroupSize: readonly [9, 1, 1];
   },
   {
-    readonly "ambientProbe": { readonly "view": "Frame" };
   }
 >;
 export default shader;
