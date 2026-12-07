@@ -21,7 +21,7 @@ public struct Frame
     public float4x4 steadyViewProj;
     /// World to the sun's shadow map: an orthographic view down the sun's direction over the scene.
     public float4x4 sunViewProj;
-    /// xy: this frame's sub-pixel jitter in clip units; z: 1 when last frame's image can be reused; w: 0.
+    /// xy: this frame's sub-pixel jitter in clip units; z: 1 when last frame's image can be reused; w: last frame's time (s).
     public float4 jitter;
     /// xyz: camera position in world space; w: time in seconds.
     public float4 eye;

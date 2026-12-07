@@ -1,8 +1,14 @@
 // The bake cache's file format: one baked product per file, stored the way the GPU takes it (raw texels or
 // buffer contents) behind a small header, so a cached load is a read and a writeTexture or writeBuffer.
 
-/** Bumped whenever the bake code or the format changes what a file holds: older files are then deleted. */
-export const BAKE_VERSION = 5;
+/** Bumped whenever the file format changes: older files are then deleted. */
+export const BAKE_VERSION = 6;
+
+/**
+ * Bumped when a generator's code changes what it makes; part of each entry's hash, so only that kind
+ * is baked again (the stale file is replaced, or swept once unused).
+ */
+export const GENERATOR = { land: 2, volume: 3, mesh: 3, seeds: 1, textures: 1, sky: 1 } as const;
 
 const MAGIC = 0x4d495346; // "FSIM"
 const HEADER_WORDS = 12;
@@ -13,6 +19,14 @@ export const PRODUCT = {
   volumeR16f: 1,
   /** A buffer of float4s: count. */
   float4s: 2,
+  /** A 2D r32float texture: width, height. */
+  heightsR32f: 3,
+  /** A mesh: vertex count, index count, chunk count; vertices, then uint32 indices, then chunks. */
+  mesh: 4,
+  /** A 2D texture array of rgba8 texels with its mips: width, height, layers; mips in `mips`. */
+  textureRgba8: 5,
+  /** A 2D rgba16float texture: width, height. */
+  imageRgba16f: 6,
 } as const;
 export type ProductFormat = (typeof PRODUCT)[keyof typeof PRODUCT];
 

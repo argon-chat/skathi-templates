@@ -20,7 +20,7 @@ test("every prop kind is whole triangles with finite positions and unit normals"
 
 test("scattered props are grouped by kind so each kind draws as one contiguous range", () => {
   for (const spec of Object.values(SCENES)) {
-    const props = scatterProps(spec.props, spec.shape.seed);
+    const props = scatterProps(spec.props, spec.terrain.seed);
     let next = 0;
     for (const kind of PROP_KINDS) {
       const { first, count } = props.ranges[kind];
@@ -30,6 +30,6 @@ test("scattered props are grouped by kind so each kind draws as one contiguous r
       next += count;
     }
     expect(props.data.length).toBe(next * INSTANCE_FLOATS);
-    expect(scatterProps(spec.props, spec.shape.seed).data).toEqual(props.data);
+    expect(scatterProps(spec.props, spec.terrain.seed).data).toEqual(props.data);
   }
 });

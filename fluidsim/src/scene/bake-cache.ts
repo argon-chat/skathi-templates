@@ -13,7 +13,7 @@ import {
   type ProductFormat,
 } from "./bake-format";
 
-const MAX_BYTES = 64 * 2 ** 20;
+const MAX_BYTES = 1024 * 2 ** 20;
 const MAX_IDLE_MS = 14 * 24 * 3600 * 1000;
 const INDEX = "index.json";
 

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { EmitAccumulator, paddle, secondsPerUnit, speedCells } from "../src/fluid/units";
 import { defaultVolume, VOLUME_SCHEMA, withOverrides, type Volume } from "../src/gfx/volume";
 import { SCENES } from "../src/scene/scenes";
-import { MAX_OBSTACLES, MAX_ROCKS, shapeFields } from "../src/scene/spec";
+import { MAX_OBSTACLES, shapeFields } from "../src/scene/spec";
 
 test("an emitter adds rate x time particles however finely the time is sliced", () => {
   const emit = new EmitAccumulator();
@@ -61,13 +61,9 @@ test("every scene override and settings field names a real Volume parameter with
   }
 });
 
-test("scene shapes pack no more rocks and obstacles than the shader holds, with matching counts", () => {
-  const shape = { ...SCENES.water.shape, rocks: Array.from({ length: 20 }, () => SCENES.water.shape.rocks[0]!) };
+test("the scene shape packs no more obstacles than the shader holds", () => {
   const obstacles = Array.from({ length: 12 }, () => ({ centre: [0, 0, 0] as [number, number, number], radius: 1 }));
-  const f = shapeFields(shape, 0, obstacles);
-  expect(f.rocks.length).toBe(MAX_ROCKS * 4);
-  expect(f.rockShape.length).toBe(MAX_ROCKS * 4);
+  const f = shapeFields(SCENES.water.terrain, 0, { min: [0, 0, 0], max: [1, 1, 1] }, obstacles);
   expect(f.obstacles.length).toBe(MAX_OBSTACLES * 4);
-  expect(f.counts).toEqual([MAX_ROCKS, MAX_OBSTACLES, 0, 0]);
-  for (const scene of Object.values(SCENES)) expect(scene.shape.rocks.length).toBeLessThanOrEqual(MAX_ROCKS);
+  expect(f.counts[1]).toBe(MAX_OBSTACLES);
 });

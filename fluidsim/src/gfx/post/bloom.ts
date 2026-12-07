@@ -31,7 +31,7 @@ export class Bloom {
   add(graph: RenderGraph, io: { source: string; down: string; up: string }, settings: Volume["bloom"]) {
     const format = "rgba16float";
     graph.createTexture(io.down, { format, scale: 0.5, mips: BLOOM_LEVELS, visual: "hdr" });
-    graph.createTexture(io.up, { format, scale: 0.5, mips: BLOOM_LEVELS, visual: "hdr" });
+    graph.createTexture(io.up, { format, scale: 0.5, mips: BLOOM_LEVELS, usage: GPUTextureUsage.COPY_DST, visual: "hdr" });
     this.#prefilterData.setAll({ threshold: settings.threshold, knee: settings.knee }).upload(this.device);
     this.#upsampleData.setAll({ scatter: settings.scatter }).upload(this.device);
     graph.addPass({

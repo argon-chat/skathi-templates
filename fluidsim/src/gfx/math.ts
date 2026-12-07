@@ -131,6 +131,36 @@ export function transformPoint(m: Mat4, p: Vec3): Vec3 {
   return [x / w, y / w, z / w];
 }
 
+/** The six planes (a, b, c, d; inside where ax + by + cz + d >= 0) of a WebGPU view-projection's frustum. */
+export function frustumPlanes(m: Mat4): Float32Array {
+  const row = (i: number) => [m[i]!, m[4 + i]!, m[8 + i]!, m[12 + i]!];
+  const [r0, r1, r2, r3] = [row(0), row(1), row(2), row(3)];
+  const planes = [
+    r3.map((v, k) => v + r0[k]!),
+    r3.map((v, k) => v - r0[k]!),
+    r3.map((v, k) => v + r1[k]!),
+    r3.map((v, k) => v - r1[k]!),
+    r2,
+    r3.map((v, k) => v - r2[k]!),
+  ];
+  return new Float32Array(planes.flat());
+}
+
+/** Whether the box `min`..`max` may be inside the frustum `planes`. */
+export function boxInFrustum(planes: Float32Array, min: Vec3, max: Vec3): boolean {
+  for (let i = 0; i < 6; i++) {
+    const a = planes[i * 4]!;
+    const b = planes[i * 4 + 1]!;
+    const c = planes[i * 4 + 2]!;
+    const d = planes[i * 4 + 3]!;
+    const x = a >= 0 ? max[0] : min[0];
+    const y = b >= 0 ? max[1] : min[1];
+    const z = c >= 0 ? max[2] : min[2];
+    if (a * x + b * y + c * z + d < 0) return false;
+  }
+  return true;
+}
+
 /** A unit direction from azimuth (around +y, 0 towards +z) and elevation above the horizon, in degrees. */
 export function direction(azimuthDeg: number, elevationDeg: number): Vec3 {
   const a = (azimuthDeg * Math.PI) / 180;

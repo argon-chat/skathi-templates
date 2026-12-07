@@ -1,5 +1,5 @@
-// Deferred lighting. Reads: G-buffer, scene depth, sun shadows, ambient occlusion, the ambient probe and
-// the fluid height field. Writes: the lit opaque scene, pre-exposed linear HDR. A physically based
+// Deferred lighting. Reads: G-buffer (with the surfaces' baked bent normal and sky visibility), scene
+// depth, sun shadows, ambient occlusion, the ambient probe and the fluid height field. Writes: the lit opaque scene, pre-exposed linear HDR. A physically based
 // model: GGX specular with Smith visibility and Schlick Fresnel, Lambert diffuse kept energy-conserving
 // by (1 - F). Lava lights the rock around it from the fluid's column temperatures. Light
 // that reaches the floor through water is absorbed on its way down and focused into caustics; the
@@ -48,6 +48,8 @@ struct DeferredLighting : IFullscreenPass
     [SkUnfilterable] Texture2D<float> shadow;
     /// Ground-truth ambient occlusion: rgb the bent normal packed to 0..1, a how open (1 open).
     [SkUnfilterable] Texture2D<float4> occlusion;
+    /// The surfaces' own baked occlusion: xy the bent normal (octahedral, 0..1), z how much sky they see.
+    [SkUnfilterable] Texture2D<float4> surface;
 
     float4 shade(PassInput input)
     {
@@ -76,7 +78,7 @@ struct DeferredLighting : IFullscreenPass
             // clouds by Fresnel, the sun's glitter with the roughness the filtered waves left, and foam.
             float foam = g0.r;
             float crest = g0.g;
-            float depth = g0.b * 12.0;
+            float depth = g0.b * 40.0;
             float3 r = reflect(-v, n);
             r.y = abs(r.y);
             float fr;
@@ -110,10 +112,13 @@ struct DeferredLighting : IFullscreenPass
 
         float3 base = g0.rgb;
         float4 gtao = occlusion.Load(px);
-        float ao = g0.a * gtao.a;
-        // The bent normal points where the surface sees the most sky: ambient comes from there.
-        float3 bent = gtao.rgb * 2.0 - 1.0;
-        float3 ambientN = dot(bent, bent) > 0.25 ? normalize(lerp(n, normalize(bent), 0.7)) : n;
+        float4 baked = surface.Load(px);
+        float skyVisible = baked.z;
+        float ao = g0.a * gtao.a * (0.2 + 0.8 * skyVisible);
+        // The bent normal points where the surface sees the most sky: ambient comes from there. The baked
+        // one sees metres around; the screen-space one adds what is close.
+        float3 bent = normalize(decodeOctahedral(baked.xy * 2.0 - 1.0) + (gtao.rgb * 2.0 - 1.0) * 0.5);
+        float3 ambientN = normalize(lerp(n, bent, 0.7));
         float3 sunAtSurface = sunLux;
         float3 ambientTint = float3(1.0);
         float wetness = 0.0;
@@ -126,7 +131,7 @@ struct DeferredLighting : IFullscreenPass
             // the shore the open sea washes is wet a little above its level.
             float reached = wetLine(world, p.xz);
             wetness = max(wetness, smoothstep(reached + 0.06, reached - 0.08, p.y));
-            float sea = world.shape.far.x;
+            float sea = world.shape.sea.x;
             wetness = max(wetness, smoothstep(sea + 0.35, sea + 0.05, p.y) * step(length(p.xz), 60.0));
             if (under > 0.0)
             {
@@ -150,7 +155,7 @@ struct DeferredLighting : IFullscreenPass
             base = lerp(base, coat, film * 0.75) * (1.0 - contact * 0.45);
             roughness = lerp(roughness, 0.12, max(film * 0.9, contact));
         }
-        base *= 1.0 - wetness * look.water.z;
+        base *= 1.0 - wetness * look.water.z * lerp(0.4, 1.0, emission.Load(px).a);
         roughness = lerp(roughness, 0.08, wetness * 0.85);
 
         float fresnel;

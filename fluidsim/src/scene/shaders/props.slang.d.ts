@@ -12,11 +12,11 @@ declare const shader: ShaderDescriptor<
     readonly "PropInstance": Struct<{ "place": WgslType; "tint": WgslType; "shape": WgslType }, "PropInstance">;
     readonly "PropVertex": Struct<{ "position": WgslType; "normal": WgslType; "uv": WgslType }, "PropVertex">;
     readonly "SceneLook": Struct<{ "domain": WgslType; "grid": WgslType; "rock": WgslType; "rockAccent": WgslType; "bed": WgslType; "cracks": WgslType; "absorption": WgslType; "scatter": WgslType; "water": WgslType; "foam": WgslType; "lava": WgslType; "gloss": WgslType; "waves": WgslType }, "SceneLook">;
-    readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "bed": WgslType; "basin": WgslType; "shelf": WgslType; "far": WgslType; "rocks": WgslType; "rockShape": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
+    readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "heights": WgslType; "sea": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
   },
   {
     readonly "frame": "view" | "ambient";
-    readonly "world": "shape" | "look" | "sdf" | "linear" | "columns";
+    readonly "world": "shape" | "look" | "sdf" | "heights" | "linear" | "columns";
     readonly "props": "vertices" | "instances";
   },
   null,

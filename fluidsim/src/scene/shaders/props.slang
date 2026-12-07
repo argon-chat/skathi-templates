@@ -12,7 +12,7 @@ import sk.noise;
 import "../../gfx/shaders/frame.slang";
 import "terrain.slang";
 import "world.slang";
-import "materials.slang";
+import "gbuffer.slang";
 
 static const uint PART_TRUNK = 0u;
 static const uint PART_FROND = 1u;
@@ -57,12 +57,33 @@ struct PropVarying
 {
     float4 position : SV_Position;
     float3 world;
+    /// Where the vertex was last frame, for its motion.
+    float3 before;
     float3 normal;
     float4 uv;
     float4 tint;
     float random;
     float leaf;
 };
+
+/// The shading normal with relief from gradient noise, fading each octave out once a pixel covers it.
+float3 bumpNormal(float3 p, float3 n, float footprint, float relief)
+{
+    float3 g = float3(0.0);
+    float freq = 0.6;
+    float amp = 0.55;
+    for (int i = 0; i < 5; i++)
+    {
+        float fade = saturate(1.6 - footprint * freq * 3.0);
+        if (fade <= 0.0)
+            break;
+        g += Perlin.derivatives(p * freq + float(i) * 17.3).yzw * amp * fade;
+        freq *= 2.6;
+        amp *= 0.62;
+    }
+    g -= n * dot(g, n);
+    return normalize(n - g * relief);
+}
 
 /// The ground under `xz`: traced down through the distance volume from the top of the world.
 float groundAt(float2 xz)
@@ -92,7 +113,7 @@ float3 leanBy(float3 v, float a)
 }
 
 /// A prop vertex in the world: sized, leaned, turned, swayed by the wind and stood on the ground.
-float3 placeVertex(PropVertex v, PropInstance inst, out float3 n)
+float3 placeVertex(PropVertex v, PropInstance inst, float time, out float3 n)
 {
     Frame f = frame.view;
     float size = inst.place.z;
@@ -107,7 +128,7 @@ float3 placeVertex(PropVertex v, PropInstance inst, out float3 n)
 
     // Wind from the sea: a slow sway of the whole plant, gusts that travel across the scene, and a fast
     // flutter of each leaf about its own phase.
-    float time = f.eye.w;
+    
     float phase = inst.shape.z * 6.28;
     float flex = v.position.w;
     float gust = sin(time * 0.7 - dot(inst.place.xy, float2(0.35, 0.2))) * 0.5 + 0.5;
@@ -134,11 +155,13 @@ PropVarying propVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     PropVertex v = props.vertices[vertex];
     PropInstance inst = props.instances[instance];
     float3 n;
-    float3 p = placeVertex(v, inst, n);
+    float3 p = placeVertex(v, inst, f.eye.w, n);
+    float3 was;
 
     PropVarying o;
     o.position = clipOf(f, p);
     o.world = p;
+    o.before = placeVertex(v, inst, f.jitter.w, was);
     o.normal = n;
     o.uv = float4(v.uv.xyz, v.normal.w);
     o.tint = inst.tint;
@@ -152,16 +175,9 @@ PropVarying propVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 float4 propShadowVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID) : SV_Position
 {
     float3 n;
-    float3 p = placeVertex(props.vertices[vertex], props.instances[instance], n);
+    float3 p = placeVertex(props.vertices[vertex], props.instances[instance], frame.view.eye.w, n);
     return transform(frame.view.sunViewProj, float4(p, 1.0));
 }
-
-struct GBufferOut
-{
-    float4 albedo : SV_Target0;
-    float4 normal : SV_Target1;
-    float4 emission : SV_Target2;
-};
 
 [SkShader("fragment")]
 GBufferOut propFragment(PropVarying v)
@@ -254,6 +270,8 @@ GBufferOut propFragment(PropVarying v)
     GBufferOut o;
     o.albedo = float4(albedo, cavity);
     o.normal = float4(encodeOctahedral(n), roughness, float(material));
-    o.emission = float4(0.0, 0.0, 0.0, 1.0);
+    o.emission = float4(0.0, 0.0, 0.0, 0.3);
+    o.occlusion = packOcclusion(n, material == MATERIAL_FOLIAGE ? 0.85 : cavity);
+    o.motion = motionOf(f, v.world, v.before);
     return o;
 }

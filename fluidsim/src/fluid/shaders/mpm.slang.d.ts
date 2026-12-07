@@ -20,7 +20,7 @@ declare const shader: ShaderDescriptor<
     readonly "Counters": Struct<{ "stamp": WgslType; "free": WgslType; "highWater": WgslType; "alive": WgslType; "spare0": WgslType; "shed": WgslType; "spare1": WgslType; "spare2": WgslType }, "Counters">;
     readonly "GridNode": Struct<{ "stamp": WgslType; "mass": WgslType; "vx": WgslType; "vy": WgslType; "vz": WgslType }, "GridNode">;
     readonly "Particle": Struct<{ "position": WgslType; "velocity": WgslType; "c0": WgslType; "c1": WgslType; "c2": WgslType; "f0": WgslType; "f1": WgslType; "f2": WgslType; "state": WgslType }, "Particle">;
-    readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "bed": WgslType; "basin": WgslType; "shelf": WgslType; "far": WgslType; "rocks": WgslType; "rockShape": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
+    readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "heights": WgslType; "sea": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
     readonly "SimParams": Struct<{ "grid": WgslType; "step": WgslType; "fluid": WgslType; "elastic": WgslType; "thermal": WgslType; "foam": WgslType; "domain": WgslType; "walls": WgslType; "tool": WgslType; "emitter": WgslType; "emitterVel": WgslType; "counts": WgslType; "whitewater": WgslType; "contact": WgslType }, "SimParams">;
     readonly "Splat": Struct<{ "position": WgslType; "data": WgslType }, "Splat">;
     readonly "WhitewaterParticle": Struct<{ "position": WgslType; "velocity": WgslType }, "WhitewaterParticle">;

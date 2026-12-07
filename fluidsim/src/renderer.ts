@@ -1,6 +1,7 @@
 // The frame, as an ordered list of graph passes (see README.md for the walk-through):
 //
-//   Fluid simulation → Ambient probe → G-buffer → Props → Sun shadow map (props) → Sun shadows →
+//   Fluid simulation → Ambient probe → G-buffer (scenery meshes) → Props → G-buffer (open sea, obstacles) →
+//   Sun shadow map → Sun shadows →
 //   Ambient occlusion (+ blur) → Deferred lighting → Sky → Colour pyramid → Fluid depth → Fluid thickness →
 //   Fluid smoothing → Whitewater foam → Fluid surface → Spray and embers → Whitewater spray → Fog → Pick →
 //   Temporal anti-aliasing → post stack (or the frame debugger's view) → canvas.
@@ -14,27 +15,27 @@ import { FrameConstants, screenOf } from "./gfx/frame";
 import { RenderGraph, type Visual } from "./gfx/graph";
 import { HdrOutput } from "./gfx/hdr";
 import { FramePacer } from "./gfx/pacer";
-import type { Vec3 } from "./gfx/math";
 import { PostStack } from "./gfx/post/stack";
 import { ColorPyramid } from "./gfx/pyramid";
 import { AmbientProbe, SkyPass } from "./gfx/sky";
 import { ScreenSpaceFluid, type SurfaceSettings } from "./gfx/ssfr";
 import { TemporalAntiAliasing } from "./gfx/taa";
-import { uploadVolume } from "./gfx/textures";
 import { defaultVolume, withOverrides, type Volume } from "./gfx/volume";
 import { FluidSurfacePass, PickPass, SprayPass, WhitewaterPass } from "./fluid/passes";
 import { Simulation, WHITEWATER, type SimControls } from "./fluid/simulation";
 import { gridSize, QUALITY, type Quality } from "./fluid/units";
 import { SceneBaker } from "./scene/baker";
 import type { BakeProgress } from "./scene/bake-protocol";
-import { GBufferPass, LightingPass, PropsPass, ShadowPass } from "./scene/passes";
+import { LightingPass, OpenSeaPass, PropsPass, SceneryPass, ShadowPass } from "./scene/passes";
 import { SCENES } from "./scene/scenes";
-import { MAX_OBSTACLES, shapeFields, STYLE, type SceneId, type SceneSpec } from "./scene/spec";
+import { MAX_OBSTACLES, type SceneId, type SceneSpec } from "./scene/spec";
 import { SceneWorld } from "./scene/world";
 
 /** Particle capacity per quality: room for the starting fill and what emitters and the pour tool add. */
 export const CAPACITY: Record<Quality, number> = { low: 64_000, medium: 120_000, high: 200_000, ultra: 320_000 };
-const SDF_SIZE: Vec3 = [128, 64, 112];
+/** Node spacing of the baked meshes and of the collision volume per quality (m). */
+export const MESH_CELL: Record<Quality, number> = { low: 0.06, medium: 0.045, high: 0.035, ultra: 0.025 };
+const VOLUME_CELL = 0.1;
 const MARGIN = 2;
 
 export interface ViewSettings {
@@ -81,7 +82,10 @@ export class Renderer {
   lastLoad: {
     scene: SceneId;
     ms: number;
-    cached: { sdf: boolean; seeds: boolean };
+    cached: Record<string, boolean>;
+    timings: Record<string, number>;
+    triangles: { near: number; far: number };
+    particles: number;
     cacheBytes: number;
     cacheDir: string;
   } | null = null;
@@ -93,7 +97,8 @@ export class Renderer {
   readonly #graph: RenderGraph;
   readonly #frame: FrameConstants;
   readonly #ambient: AmbientProbe;
-  readonly #gbuffer: GBufferPass;
+  readonly #scenery: SceneryPass;
+  readonly #openSea: OpenSeaPass;
   readonly #props: PropsPass;
   readonly #shadows: ShadowPass;
   readonly #occlusion: AmbientOcclusionPass;
@@ -125,7 +130,8 @@ export class Renderer {
     this.#graph = new RenderGraph(device);
     this.#frame = new FrameConstants(device);
     this.#ambient = new AmbientProbe(device, this.#frame);
-    this.#gbuffer = new GBufferPass(device, this.#frame);
+    this.#scenery = new SceneryPass(device, this.#frame);
+    this.#openSea = new OpenSeaPass(device, this.#frame);
     this.#props = new PropsPass(device, this.#frame);
     this.#shadows = new ShadowPass(device, this.#frame);
     this.#occlusion = new AmbientOcclusionPass(device, this.#frame);
@@ -148,7 +154,10 @@ export class Renderer {
     if (!adapter) throw new Error("No GPU adapter");
     const device = await adapter.requestDevice({
       requiredFeatures: adapter.features.has("timestamp-query") ? ["timestamp-query"] : [],
-      requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize },
+      requiredLimits: {
+        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+        maxColorAttachmentBytesPerSample: adapter.limits.maxColorAttachmentBytesPerSample,
+      },
     });
     const context = canvas.getContext("webgpu");
     if (!context) throw new Error("No WebGPU context");
@@ -184,8 +193,9 @@ export class Renderer {
       {
         scene: id,
         force: options.rebake === true,
-        shape: shapeFields(spec.shape, STYLE[id], []),
-        size: SDF_SIZE,
+        terrain: spec.terrain,
+        meshCell: MESH_CELL[quality],
+        volumeCell: VOLUME_CELL,
         fill: {
           boxes: spec.fill,
           domainMin: spec.domainMin,
@@ -200,9 +210,8 @@ export class Renderer {
       options.progress,
     );
     if (ticket !== this.#loading) return spec;
-    const sdf = uploadVolume(this.device, result.size, result.sdf, `${id} distance volume`);
     const sim = new Simulation(this.device, cell, spec.domainMin, grid, capacity, this.#pick.buffer);
-    const world = new SceneWorld(this.device, spec, sdf, sim.columns, cell, grid);
+    const world = new SceneWorld(this.device, spec, result, sim.columns, cell, grid);
     sim.attach(world);
     sim.reset(result.seeds, result.count);
     const old = this.scene;
@@ -217,6 +226,9 @@ export class Renderer {
       scene: id,
       ms: performance.now() - started,
       cached: result.cached,
+      timings: result.timings,
+      triangles: { near: world.near.triangles, far: world.far.triangles },
+      particles: result.count,
       cacheBytes: result.cacheBytes,
       cacheDir: result.cacheDir,
     };
@@ -302,11 +314,14 @@ export class Renderer {
       albedo: "GBuffer albedo",
       normals: "GBuffer normals",
       emission: "GBuffer emission",
+      occlusion: "GBuffer occlusion",
+      motion: "Motion vectors",
       depth: "Scene depth",
     };
-    this.#gbuffer.add(g, world, names);
+    this.#scenery.add(g, world, names);
     this.#props.add(g, world, names);
-    this.#props.addShadowMap(g, world, "Sun shadow map");
+    this.#openSea.add(g, world, names);
+    this.#props.addShadowMap(g, world, this.#scenery, "Sun shadow map");
     this.#shadows.add(g, world, {
       depth: names.depth,
       normals: names.normals,
@@ -319,7 +334,7 @@ export class Renderer {
     this.#lighting.add(g, world, {
       ...names,
       shadow: "Sun shadows",
-      occlusion: ao.enabled ? "Ambient occlusion" : null,
+      gtao: ao.enabled ? "Ambient occlusion" : null,
       target: "Lighting",
     });
     this.#sky.add(g, { depth: names.depth, target: "Lighting" });

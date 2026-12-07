@@ -7,40 +7,77 @@ export const SCENE_IDS = ["water", "slime", "lava"] as const;
 export type SceneId = (typeof SCENE_IDS)[number];
 export const STYLE: Record<SceneId, number> = { water: 0, slime: 1, lava: 2 };
 
-export const MAX_ROCKS = 16;
 export const MAX_OBSTACLES = 8;
+
+export const ROCK_KIND = { boulder: 0, layered: 1, basalt: 2 } as const;
+export type RockKind = keyof typeof ROCK_KIND;
 
 export interface Rock {
   centre: Vec3;
   radius: number;
   /** Ellipsoid scale on each axis. */
   scale: Vec3;
-  /** Surface displacement, metres. */
+  /** Weathering: displacement over the smallest radius. */
   roughness: number;
+  kind?: RockKind;
+  /** Fracture cracks, 0 none to 1 many. */
+  cracks?: number;
+  /** Bed thickness of layered rock (m). */
+  bed?: number;
+  /** Turn about y and tilt (radians); random when left out. */
+  turn?: number;
+  tilt?: number;
 }
 
-/** The solid world: what `terrain.slang` evaluates. */
-export interface Shape {
-  boundsMin: Vec3;
-  boundsMax: Vec3;
-  seed: number;
+/** Rocks scattered over a zone of the land. */
+export interface RockScatter {
+  kind: RockKind;
+  zone: "rim" | "shore" | "beach" | "land" | "anywhere";
+  count: number;
+  /** Radius range (m); small ones are more common. */
+  size: [number, number];
+  roughness: number;
+  cracks: number;
+  bed?: number;
+  /** Height over width. */
+  flatten?: number;
+  /** How close two rocks may come, as a fraction of their radii summed. */
+  overlap?: number;
+  /** Scatter around this point (x, z) within `spread` instead of over the whole near box. */
+  at?: [number, number];
+  spread?: number;
+}
+
+/** The simulated basin's ground: the part of the land the fluid runs over. */
+export interface Basin {
   floor: number;
   rim: number;
   rimSoftness: number;
   noise: number;
-  basinCentre: [number, number];
-  basinHalf: [number, number];
-  basinCorner: number;
+  centre: [number, number];
+  half: [number, number];
+  corner: number;
   shelfStart: number;
   shelfSlope: number;
   noiseScale: number;
-  /** Beyond this many basin half-sizes the land falls by `farDrop`. */
-  farRadius: number;
-  farDrop: number;
-  seaLevel: number;
-  /** How far the -x side of the basin opens to the sea, 0 to 1. */
+  /** How far the -x side opens to the sea, 0 to 1. */
   mouth: number;
+}
+
+/** The solid world: what `landscape.ts` builds and `field.slang` evaluates. */
+export interface Terrain {
+  seed: number;
+  /** World y of the open sea; -1e4 without one. */
+  seaLevel: number;
+  basin: Basin;
+  /** The land around the basin. */
+  land: "coast" | "hollow" | "flank";
+  /** Height of the hills inland (m). */
+  relief: number;
+  /** The box the detailed meshes and the collision volume cover. */
+  near: { min: Vec3; max: Vec3 };
   rocks: Rock[];
+  scatter: RockScatter[];
 }
 
 export interface Box {
@@ -124,7 +161,7 @@ export interface Waves {
 export interface SceneSpec {
   id: SceneId;
   label: string;
-  shape: Shape;
+  terrain: Terrain;
   /** The simulation domain in world space. */
   domainMin: Vec3;
   domainSize: Vec3;
@@ -145,21 +182,19 @@ export interface SceneSpec {
   hazeBase: number;
 }
 
+/** Samples on a side of every scene's height field and the metres it spans. */
+export const HEIGHTFIELD = { size: 1024, extent: 512 } as const;
+
 /** The numbers of `SceneShape`, field by field, for a struct writer. */
-export function shapeFields(shape: Shape, style: number, obstacles: readonly { centre: Vec3; radius: number }[]) {
-  const rocks = shape.rocks.slice(0, MAX_ROCKS);
+export function shapeFields(t: Terrain, style: number, volume: Box, obstacles: readonly { centre: Vec3; radius: number }[]) {
   const obs = obstacles.slice(0, MAX_OBSTACLES);
   return {
-    boundsMin: [...shape.boundsMin, style],
-    boundsMax: [...shape.boundsMax, shape.seed],
-    bed: [shape.floor, shape.rim, shape.rimSoftness, shape.noise],
-    basin: [...shape.basinCentre, ...shape.basinHalf],
-    shelf: [shape.shelfStart, shape.shelfSlope, shape.noiseScale, shape.farRadius],
-    far: [shape.seaLevel, shape.farDrop, shape.basinCorner, shape.mouth],
-    rocks: rocks.flatMap((r) => [...r.centre, r.radius]),
-    rockShape: rocks.flatMap((r) => [...r.scale, r.roughness]),
+    boundsMin: [...volume.min, style],
+    boundsMax: [...volume.max, t.seed],
+    heights: [0, 0, HEIGHTFIELD.extent, HEIGHTFIELD.size],
+    sea: [t.seaLevel, 0, 0, 0],
     obstacles: obs.flatMap((o) => [...o.centre, o.radius]),
-    counts: [rocks.length, obs.length, 0, 0],
+    counts: [0, obs.length, 0, 0],
   };
 }
 

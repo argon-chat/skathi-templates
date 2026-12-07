@@ -1,17 +1,15 @@
 import type { Vec3 } from "../gfx/math";
-import type { Box } from "./spec";
-
-/** Fields of the `SceneShape` struct, as `shapeFields` gives them. */
-export type ShapeFields = Record<string, number[]>;
+import type { Box, Terrain } from "./spec";
 
 export interface BakeRequest {
   id: number;
   scene: string;
   /** Bake again even when the cache has it. */
   force: boolean;
-  shape: ShapeFields;
-  /** Voxels of the distance volume on each axis. */
-  size: Vec3;
+  terrain: Terrain;
+  /** Node spacing of the detailed meshes and of the collision volume (m). */
+  meshCell: number;
+  volumeCell: number;
   fill: {
     boxes: Box[];
     /** World position of grid node (0, 0, 0) and the cell size (m). */
@@ -27,19 +25,32 @@ export interface BakeRequest {
   };
 }
 
+/** A mesh as `encodeMesh` lays it out. */
+export interface MeshBytes {
+  size: [number, number, number];
+  bytes: ArrayBuffer;
+}
+
 export interface BakeResult {
   id: number;
+  /** The collision volume: voxels on each axis, and the box its texels span (texel centres on the nodes). */
   size: Vec3;
+  volumeMin: Vec3;
+  volumeMax: Vec3;
   /** The distance volume as r16float texels, x fastest. */
   sdf: ArrayBuffer;
+  /** The height field as float32 samples, x fastest. */
+  heights: ArrayBuffer;
+  /** The detailed meshes of the near box, and the land around it. */
+  near: MeshBytes;
+  far: MeshBytes;
   /** Particle seeds: x, y, z in cells and temperature, four floats each. */
   seeds: ArrayBuffer;
   count: number;
-  /** Milliseconds the distance volume and the fill took, cached or not. */
-  bakeMs: number;
-  fillMs: number;
+  /** Milliseconds each product took, from the cache or baked. */
+  timings: Record<string, number>;
   /** Which products came from the cache. */
-  cached: { sdf: boolean; seeds: boolean };
+  cached: Record<string, boolean>;
   cacheBytes: number;
   cacheDir: string;
 }
@@ -95,7 +106,7 @@ export function fromHalf(bits: number): number {
   return sign * (1 + mant / 1024) * 2 ** (exp - 15);
 }
 
-/** Trilinear sample of a volume of `size` voxels spanning `min`..`max`, at world point `p`. */
+/** Trilinear sample of a volume of `size` voxels spanning `min`..`max` (texel centres inset by half a voxel), at world point `p`. */
 export function sampleVolume(values: Float32Array, size: Vec3, min: Vec3, max: Vec3, p: Vec3): number {
   const [nx, ny, nz] = size;
   const c = [0, 1, 2].map((i) => ((p[i]! - min[i]!) / (max[i]! - min[i]!)) * size[i]! - 0.5) as Vec3;

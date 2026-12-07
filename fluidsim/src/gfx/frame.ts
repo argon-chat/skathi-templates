@@ -66,6 +66,9 @@ export class FrameConstants {
   preExposure = 1;
   #skyKey = "";
   #prev: Mat4 | null = null;
+  #prevTime: number | null = null;
+  /** This frame's view-projection, for culling on the CPU. */
+  viewProj: Mat4 | null = null;
 
   constructor(private readonly device: GPUDevice) {
     this.ambient = device.createBuffer({
@@ -95,7 +98,7 @@ export class FrameConstants {
         prevViewProj: this.#prev ?? camera.steadyViewProj,
         steadyViewProj: camera.steadyViewProj,
         sunViewProj: sunViewProj(this.sunDir),
-        jitter: [...input.jitter, input.history ? 1 : 0, 0],
+        jitter: [...input.jitter, input.history ? 1 : 0, this.#prevTime ?? input.time],
         eye: [...camera.eye, input.time],
         viewport: [input.width, input.height, 1 / input.width, 1 / input.height],
         exposure: [this.preExposure, volume.exposure.ev100, input.frameIndex, camera.near],
@@ -108,6 +111,8 @@ export class FrameConstants {
       })
       .upload(this.device);
     this.#prev = camera.steadyViewProj;
+    this.#prevTime = input.time;
+    this.viewProj = camera.viewProj;
     const key = JSON.stringify([sky, this.sunDir]);
     const changed = key !== this.#skyKey;
     this.#skyKey = key;

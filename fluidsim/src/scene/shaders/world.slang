@@ -1,10 +1,11 @@
-// What the scene passes share besides the frame constants: the world's shape and baked distance
-// volume, the look of its materials and fluid, and the fluid's height per grid column. Bound as
+// What the scene passes share besides the frame constants: the world's shape, its collision volume and
+// height field, the look of its materials and fluid, and the fluid's height per grid column. Bound as
 // `ParameterBlock<WorldBlock> world;` in every scene and fluid pass.
 
 module world;
 
 import sk.color;
+import sk.gpu;
 import "terrain.slang";
 
 public static const uint MATERIAL_GROUND = 1u;
@@ -12,6 +13,7 @@ public static const uint MATERIAL_ROCK = 2u;
 public static const uint MATERIAL_OBSTACLE = 3u;
 public static const uint MATERIAL_FAR_WATER = 4u;
 public static const uint MATERIAL_FOLIAGE = 5u;
+public static const uint MATERIAL_WOOD = 6u;
 
 public struct SceneLook
 {
@@ -48,13 +50,31 @@ public struct WorldBlock
     public ConstantBuffer<SceneShape> shape;
     public ConstantBuffer<SceneLook> look;
     public Texture3D<float> sdf;
+    /// The land's height (world y), r32float.
+    [SkUnfilterable] public Texture2D<float> heights;
     public SamplerState linear;
     /// Per grid column: y = the highest fluid particle (cells × 256, -1 where there is none), z = its
     /// hottest particle (temperature × 1000).
     public StructuredBuffer<int4> columns;
 };
 
-/// The baked distance where the volume covers `p`, the analytic ground beyond it.
+/// The land's height under world `xz`, bilinear.
+public float groundHeight(WorldBlock w, float2 xz)
+{
+    SceneShape s = w.shape;
+    float n = s.heights.w;
+    float2 g = (xz - s.heights.xy) / s.heights.z * (n - 1.0) + (n - 1.0) * 0.5;
+    int2 i = int2(floor(g));
+    float2 t = g - float2(i);
+    int2 hi = int2(int(n) - 1);
+    float a = w.heights.Load(int3(clamp(i, int2(0), hi), 0));
+    float b = w.heights.Load(int3(clamp(i + int2(1, 0), int2(0), hi), 0));
+    float c = w.heights.Load(int3(clamp(i + int2(0, 1), int2(0), hi), 0));
+    float d = w.heights.Load(int3(clamp(i + int2(1, 1), int2(0), hi), 0));
+    return lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
+}
+
+/// The baked distance where the collision volume covers `p`, the height field beyond it.
 public float coarseDistance(WorldBlock w, float3 p)
 {
     SceneShape s = w.shape;
@@ -62,7 +82,7 @@ public float coarseDistance(WorldBlock w, float3 p)
     if (insideVolume(s, p, 0.02))
         d = w.sdf.SampleLevel(w.linear, volumeUvw(s, p), 0.0);
     else
-        d = (p.y - groundHeight(s, p.xz, 3.0)) * 0.55;
+        d = (p.y - groundHeight(w, p.xz)) * 0.55;
     return min(d, obstacleDistance(s, p));
 }
 
