@@ -58,9 +58,9 @@ public SurfaceSample surface(SceneLook look, uint material, float3 p, float3 n)
         s.roughness = look.bed.w;
         s.cavity = saturate(0.8 + fine);
     }
-    if (style == 2u && look.cracks.w > 0.0)
+    if (style == 2u && material == MATERIAL_GROUND && look.cracks.w > 0.0)
     {
-        float crack = smoothstep(0.06, 0.0, cells) * smoothstep(0.1, 0.5, large * 0.5 + 0.5);
+        float crack = smoothstep(0.035, 0.0, cells) * smoothstep(0.5, 0.8, large * 0.5 + 0.5);
         crack *= look.cracks.w * saturate(n.y * 1.5);
         s.emission = look.cracks.rgb * crack * (0.6 + 0.4 * fine);
         s.albedo *= 1.0 - crack * 0.7;

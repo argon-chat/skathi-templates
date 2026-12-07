@@ -99,7 +99,7 @@ const water: SceneSpec = {
     godRays: { intensity: 0.25 },
     colorAdjustments: { contrast: 0.12, saturation: 0.12, temperature: 0.05 },
   },
-  camera: { target: [0.6, 0.6, 0.2], yaw: 0.55, pitch: 0.5, distance: 8.2 },
+  camera: { target: [0.6, 0.6, 0], yaw: -0.55, pitch: 0.48, distance: 10.5 },
   hazeBase: 0,
 };
 
@@ -167,8 +167,8 @@ const slime: SceneSpec = {
     cracksAmount: 0,
     absorption: [7, 0.7, 6],
     ior: 1.42,
-    scatter: [0.35, 1.0, 0.08],
-    scatterAmount: 0.9,
+    scatter: [0.05, 0.12, 0.012],
+    scatterAmount: 0.6,
     caustics: 0,
     causticsScale: 1,
     wetDarkening: 0,
@@ -194,7 +194,7 @@ const slime: SceneSpec = {
     colorAdjustments: { contrast: 0.15, saturation: 0.15 },
     vignette: { intensity: 0.35 },
   },
-  camera: { target: [0, 0.5, 0], yaw: 0.35, pitch: 0.42, distance: 6.8 },
+  camera: { target: [0, 0.4, 0], yaw: 0.35, pitch: 0.72, distance: 7.6 },
   hazeBase: 0,
 };
 
@@ -289,9 +289,9 @@ const lava: SceneSpec = {
   },
   waves: null,
   volume: {
-    sky: { sunAzimuth: -150, sunElevation: 1.5, sunKelvin: 2600, sunIlluminance: 30000, turbidity: 5 },
-    exposure: { ev100: 9.5 },
-    fog: { density: 0.02, albedo: [0.55, 0.45, 0.42], heightFalloff: 0.4 },
+    sky: { sunAzimuth: 25, sunElevation: 4, sunKelvin: 2600, sunIlluminance: 1500, turbidity: 5 },
+    exposure: { ev100: 10.5 },
+    fog: { density: 0.008, albedo: [0.4, 0.33, 0.3], heightFalloff: 0.4, anisotropy: 0.3 },
     heatHaze: { enabled: true, strength: 3.5, height: 1.6 },
     underwater: { enabled: false },
     bloom: { intensity: 0.22, threshold: 1.0, scatter: 0.75, tint: [1, 0.9, 0.8] },
@@ -301,7 +301,7 @@ const lava: SceneSpec = {
     colorAdjustments: { contrast: 0.1, saturation: 0.1, temperature: 0.1 },
     vignette: { intensity: 0.38 },
   },
-  camera: { target: [0.2, 1.2, 0], yaw: 0.45, pitch: 0.45, distance: 7.6 },
+  camera: { target: [0, 1.0, 0], yaw: 0.35, pitch: 0.8, distance: 9.5 },
   hazeBase: 1.2,
 };
 
