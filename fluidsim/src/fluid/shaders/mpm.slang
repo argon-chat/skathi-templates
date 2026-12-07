@@ -627,6 +627,7 @@ void splat(uint3 id : SV_DispatchThreadID)
     {
         o.position = float4(0.0);
         o.data = float4(0.0);
+        o.velocity = float4(0.0);
         sim.splats[id.x] = o;
         return;
     }
@@ -634,6 +635,7 @@ void splat(uint3 id : SV_DispatchThreadID)
     o.position = float4(worldOf(pt.position.xyz), h * 0.5);
     float speed = length(pt.velocity.xyz) * h / max(k.step.x, 1e-4);
     o.data = float4(pt.velocity.w, pt.position.w, speed, pt.state.w);
+    o.velocity = float4(pt.velocity.xyz * h / max(k.step.x, 1e-4), 0.0);
     sim.splats[id.x] = o;
     if (pt.state.w > 0.45)
     {

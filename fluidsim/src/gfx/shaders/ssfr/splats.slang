@@ -1,6 +1,6 @@
 // Screen-space fluid rendering, shared parts: the particle splats the passes draw as sphere impostors.
-// A splat is a world position and radius, and four numbers the surface carries (foam, temperature,
-// speed, density); a radius of 0 is an empty slot.
+// A splat is a world position and radius, four numbers the surface carries (foam, temperature,
+// speed, density) and its velocity; a radius of 0 is an empty slot.
 
 module splats;
 
@@ -10,6 +10,8 @@ public struct Splat
 {
     public float4 position;
     public float4 data;
+    /// xyz: velocity (m/s).
+    public float4 velocity;
 };
 
 /// A whitewater particle: spray, foam or a bubble the simulation sheds from churned water and carries.
@@ -43,6 +45,7 @@ public struct SplatVarying
     /// xyz: the splat's centre in view space; w: its radius.
     public float4 centre;
     public float4 data;
+    public float4 velocity;
 };
 
 /// Vertex `vertex` (0..5) of the camera-facing quad of `splat`; `spray` selects which particles draw.
@@ -61,6 +64,7 @@ public SplatVarying splatVertex(Frame f, Splat s, SplatParams params, uint verte
         o.corner = c;
         o.centre = float4(0.0);
         o.data = float4(0.0);
+        o.velocity = float4(0.0);
         return o;
     }
     float3 centre = viewPos(f, s.position.xyz);
@@ -69,5 +73,6 @@ public SplatVarying splatVertex(Frame f, Splat s, SplatParams params, uint verte
     o.corner = c;
     o.centre = float4(centre, radius);
     o.data = s.data;
+    o.velocity = s.velocity;
     return o;
 }

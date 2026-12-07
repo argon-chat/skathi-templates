@@ -22,7 +22,7 @@ declare const shader: ShaderDescriptor<
     readonly "Particle": Struct<{ "position": WgslType; "velocity": WgslType; "c0": WgslType; "c1": WgslType; "c2": WgslType; "f0": WgslType; "f1": WgslType; "f2": WgslType; "state": WgslType }, "Particle">;
     readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "heights": WgslType; "sea": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
     readonly "SimParams": Struct<{ "grid": WgslType; "step": WgslType; "fluid": WgslType; "elastic": WgslType; "thermal": WgslType; "foam": WgslType; "domain": WgslType; "walls": WgslType; "tool": WgslType; "emitter": WgslType; "emitterVel": WgslType; "counts": WgslType; "whitewater": WgslType; "contact": WgslType }, "SimParams">;
-    readonly "Splat": Struct<{ "position": WgslType; "data": WgslType }, "Splat">;
+    readonly "Splat": Struct<{ "position": WgslType; "data": WgslType; "velocity": WgslType }, "Splat">;
     readonly "WhitewaterParticle": Struct<{ "position": WgslType; "velocity": WgslType }, "WhitewaterParticle">;
   },
   {

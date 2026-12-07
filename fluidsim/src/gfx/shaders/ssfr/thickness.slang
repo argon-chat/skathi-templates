@@ -1,6 +1,7 @@
-// Fluid thickness. Reads: the splats, scene depth. Writes, additively at half resolution: how much
+// Fluid thickness. Reads: the splats, scene depth. Writes, additively at full resolution: how much
 // fluid each pixel looks through (x, metres), and the foam, temperature and speed carried by it,
-// weighted by that thickness (y, z, w), so the surface pass can average them.
+// weighted by that thickness (y, z, w), so the surface pass can average them; and into a second target
+// the fluid's velocity weighted the same way, which moves the surface's ripples and foam with the flow.
 
 import sk.gpu;
 import "../frame.slang";
@@ -21,8 +22,14 @@ SplatVarying splatThicknessVertex(uint vertex : SV_VertexID, uint instance : SV_
     return splatVertex(frame.view, fluid.splats[instance], fluid.params, vertex, false);
 }
 
+struct ThicknessOut
+{
+    float4 thickness : SV_Target0;
+    float4 flow : SV_Target1;
+};
+
 [SkShader("fragment")]
-float4 splatThicknessFragment(SplatVarying v) : SV_Target
+ThicknessOut splatThicknessFragment(SplatVarying v)
 {
     float r2 = dot(v.corner, v.corner);
     if (r2 > 1.0)
@@ -35,5 +42,8 @@ float4 splatThicknessFragment(SplatVarying v) : SV_Target
     if (occluder.sceneDepth.Load(int3(int2(full), 0)) < clip.z / clip.w)
         discard;
     float t = 2.0 * nz * v.centre.w * fluid.params.size.y;
-    return float4(t, v.data.x * t, v.data.y * t, v.data.z * t);
+    ThicknessOut o;
+    o.thickness = float4(t, v.data.x * t, v.data.y * t, v.data.z * t);
+    o.flow = float4(v.velocity.xyz * t, 0.0);
+    return o;
 }

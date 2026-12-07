@@ -31,7 +31,15 @@ export class FluidSurfacePass {
   add(
     graph: RenderGraph,
     world: SceneWorld,
-    io: { depth: string; thickness: string; pyramid: string; sceneDepth: string; target: string; medium: GPUBuffer },
+    io: {
+      depth: string;
+      thickness: string;
+      flow: string;
+      pyramid: string;
+      sceneDepth: string;
+      target: string;
+      medium: GPUBuffer;
+    },
     options: { reflections: number; refraction: number },
   ) {
     this.#data
@@ -39,12 +47,13 @@ export class FluidSurfacePass {
       .upload(this.device);
     graph.addPass({
       name: "Fluid surface",
-      reads: [io.depth, io.thickness, io.pyramid, io.sceneDepth],
+      reads: [io.depth, io.thickness, io.flow, io.pyramid, io.sceneDepth],
       writes: [io.target],
       run: (ctx) => {
         const views = {
           fluidDepth: ctx.view(io.depth),
           thickness: ctx.view(io.thickness),
+          flow: ctx.view(io.flow),
           pyramid: ctx.view(io.pyramid),
           sceneDepth: ctx.view(io.sceneDepth),
         };

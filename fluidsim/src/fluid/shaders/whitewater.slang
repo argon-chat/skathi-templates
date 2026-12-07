@@ -2,8 +2,9 @@
 // things at two points of the frame. Before the fluid surface is shaded, foam riding on the water goes into
 // the fluid's thickness target as soft patches in its foam channel, which the surface pass draws as a
 // white layer that moves with the flow; bubbles add a paler cloud a little way under the surface. After
-// it, over the lit frame, spray flies as soft droplets lit by the sun and sky: HDRP's slot for particle
-// effects, after the transparent surfaces.
+// it, over the lit frame, spray flies as soft droplets lit by the sun and sky, and one in four drags a
+// wide, faint puff of mist that glows when the sun is behind it and fades where it meets the scene:
+// HDRP's slot for particle effects, after the transparent surfaces.
 
 import sk.gpu;
 import "../../gfx/shaders/frame.slang";
@@ -91,6 +92,14 @@ WhitewaterVarying sprayVertex(uint vertex : SV_VertexID, uint instance : SV_Inst
     float3 sky = ambientIrradiance(frame.ambient, float3(0.0, 1.0, 0.0));
     float3 light = (sunLux * 0.6 + sky) / 3.14159 * 0.9;
     float radius = whitewater.params.shape.x * (0.6 + 0.8 * frac(float(instance) * 0.618));
+    if (instance % 4u == 0u)
+    {
+        float3 view = normalize(centre - f.eye.xyz);
+        float forward = 1.0 + 3.0 * pow(saturate(dot(view, f.sunDir.xyz)), 6.0);
+        float3 mist = (sunLux * 0.25 * forward + sky) / 3.14159 * 0.8;
+        float puff = 0.22 + 0.18 * frac(float(instance) * 0.381966);
+        return quad(f, centre, c, puff, float4(mist * f.exposure.x, 0.07 * life), w.velocity.xyz, 0.6);
+    }
     return quad(f, centre, c, radius, float4(light * f.exposure.x, 0.45 * life), w.velocity.xyz, 4.0);
 }
 
@@ -101,9 +110,12 @@ float4 sprayFragment(WhitewaterVarying v) : SV_Target
     if (r2 > 1.0)
         discard;
     int2 px = int2(v.position.xy);
-    if (whitewater.sceneDepth.Load(int3(px, 0)) < v.depth)
+    float scene = whitewater.sceneDepth.Load(int3(px, 0));
+    if (scene < v.depth)
         discard;
-    float soft = (1.0 - r2) * (1.0 - r2);
+    Frame f = frame.view;
+    float gap = viewDepth(f, scene) - viewDepth(f, v.depth);
+    float soft = (1.0 - r2) * (1.0 - r2) * saturate(gap / 0.25);
     return float4(v.colour.rgb * soft * v.colour.a, v.colour.a * soft);
 }
 

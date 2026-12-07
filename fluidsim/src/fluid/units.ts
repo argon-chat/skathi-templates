@@ -7,10 +7,10 @@ export const SOLVER_DT = 0.2;
 export const FIXED_POINT = 1e6;
 
 export const QUALITY = {
-  low: 0.12,
-  medium: 0.1,
-  high: 0.085,
-  ultra: 0.07,
+  low: 0.1,
+  medium: 0.085,
+  high: 0.07,
+  ultra: 0.056,
 } as const;
 export type Quality = keyof typeof QUALITY;
 

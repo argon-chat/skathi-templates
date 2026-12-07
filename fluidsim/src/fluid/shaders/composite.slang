@@ -1,10 +1,12 @@
 // Fluid surface. Reads: smoothed fluid depth, fluid thickness and what it carries (foam, temperature),
-// the colour pyramid of the lit opaque scene, scene depth, the sky. Writes: the shaded fluid over the lit
+// the fluid's velocity, the colour pyramid of the lit opaque scene, scene depth, the sky. Writes: the shaded fluid over the lit
 // frame. This is where HDRP draws refractive transparents: after opaque lighting and the sky, reading the
 // colour pyramid for what is seen through the surface. Normals are rebuilt from the smoothed depth.
 //
 //   water: refraction, Beer-Lambert absorption with in-scattering (shallow cyan, deep blue), Fresnel
-//          reflection of the sky and the rocks, a sharp sun glint, foam where the flow is fast.
+//          reflection of the sky and the rocks, a sharp sun glint, ripples and capillary waves carried by
+//          the flow (two-phase flow map) and calming where it runs fast, foam as lace and patches carried
+//          the same way, denser where the particles churn.
 //   slime: a cloudy body that hides more of the scene the thicker it is, a subsurface glow, bubbles held
 //          in it, a lit rim and two specular lobes for the gloss.
 //   lava:  emission from temperature, a cooling crust with glowing seams, opaque.
@@ -17,11 +19,44 @@ import "../../gfx/shaders/sky.slang";
 import "../../scene/shaders/world.slang";
 
 static const float PI = 3.14159265;
+/// Seconds a flow-mapped layer drifts before it restarts; two layers half a period apart hide the restart.
+static const float FLOW_PERIOD = 1.8;
+
+/// Where the two flow-map layers sample at `p` for a surface moving at `flow` (m/s), and how much each
+/// weighs (Vlachos 2010): each drifts with the flow and fades out as it restarts.
+void flowLayers(float2 p, float2 flow, float time, out float2 q0, out float2 q1, out float w0)
+{
+    float a = frac(time / FLOW_PERIOD);
+    float b = frac(time / FLOW_PERIOD + 0.5);
+    q0 = p - flow * a * FLOW_PERIOD;
+    q1 = p - flow * b * FLOW_PERIOD + 17.3;
+    w0 = 1.0 - abs(2.0 * a - 1.0);
+}
+
+/// Wind ripples and finer capillary waves at `q`, as a slope (x, z); capillaries calm in fast water.
+float2 ripples(float2 q, float time, float capillary)
+{
+    float4 a = Perlin.derivatives(float3(q.x * 3.1, time * 0.7, q.y * 3.1));
+    float4 b = Perlin.derivatives(float3(q.x * 7.7 + 4.0, time * 1.3, q.y * 7.7 - 2.0));
+    float4 c = Perlin.derivatives(float3(q.x * 19.0 - 9.0, time * 2.6, q.y * 19.0 + 5.0));
+    return float2(a.y, a.w) + float2(b.y, b.w) * 0.45 + float2(c.y, c.w) * 0.16 * capillary;
+}
+
+/// Foam's shape at `q`: bubble walls between cells of two sizes, and patches between them.
+float foamPattern(float2 q)
+{
+    float drift = fbm<Simplex>(float3(q * 3.3, 0.0), 4.0) * 0.5 + 0.5;
+    float walls = smoothstep(0.05, 0.0, worleyEdge(q * 14.0 + drift * 1.6));
+    float rims = smoothstep(0.1, 0.0, worleyEdge(q * 4.6 + drift * 0.9));
+    return walls * 0.45 + rims * 0.35 + drift * 0.6;
+}
 
 struct Surface
 {
     [SkUnfilterable] Texture2D<float> fluidDepth;
     Texture2D<float4> thickness;
+    /// The fluid's velocity (m/s) weighted by thickness, as the thickness pass adds it up.
+    Texture2D<float4> flow;
     Texture2D<float4> pyramid;
     [SkUnfilterable] Texture2D<float> sceneDepth;
     StructuredBuffer<float4> medium;
@@ -166,6 +201,9 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
 
     float4 th = surface.thickness.SampleLevel(surface.linear, v.uv, 0.0);
     float thick = max(th.x, 1e-4);
+    float3 velocity = surface.flow.SampleLevel(surface.linear, v.uv, 0.0).xyz / thick;
+    float2 drift = velocity.xz;
+    float flowSpeed = length(velocity);
     float foamAmount = th.y / thick;
     float temperature = th.z / thick;
     float coverage = smoothstep(0.0, 0.05, th.x);
@@ -184,14 +222,17 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
     float time = f.eye.w;
     uint style = look.grid.w;
     float fluidDist = length(p - f.eye.xyz);
+    float2 q0, q1;
+    float w0;
+    flowLayers(p.xz, drift, time, q0, q1, w0);
     if (style != 2u)
     {
-        // Ripples finer than the particles: wind on water, a faint wobble on slime. They fade out where a
-        // pixel covers them and under foam.
-        float4 a = Perlin.derivatives(float3(p.x * 3.1, time * 0.7, p.z * 3.1));
-        float4 b = Perlin.derivatives(float3(p.x * 7.7 + 4.0, time * 1.3, p.z * 7.7 - 2.0));
+        // Ripples finer than the particles, carried by the flow: wind on water, a faint wobble on slime.
+        // They fade out where a pixel covers them and under foam.
+        float capillary = saturate(1.0 - flowSpeed / 1.2) * saturate(1.0 - fluidDist / 8.0);
+        float2 slope = ripples(q0, time, capillary) * w0 + ripples(q1, time, capillary) * (1.0 - w0);
         float strength = (style == 0u ? 1.0 : 0.25) * saturate(1.4 - fluidDist / 18.0) * (1.0 - saturate(foamAmount * 2.0));
-        float3 g = float3(a.y + b.y * 0.45, 0.0, a.w + b.w * 0.45) * 0.09 * strength;
+        float3 g = float3(slope.x, 0.0, slope.y) * 0.1 * strength;
         g -= n * dot(g, n);
         n = normalize(n - g);
     }
@@ -293,11 +334,11 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
 
     colour = through * (1.0 - fr) + refl * fr + glint * f.exposure.x;
 
-    float streaks = fbm<Simplex>(float3(p.xz * 3.5, time * 0.15), 4.0) * 0.5 + 0.5;
-    float cells = worleyEdge(p.xz * 5.0 + streaks * 1.5);
-    float lace = smoothstep(0.12, 0.0, cells) * smoothstep(0.05, 0.4, foamAmount);
-    float foam = saturate(foamAmount * look.foam.x * (0.55 + streaks * 0.9) - 0.15) + lace * 0.6 * look.foam.x;
-    foam = smoothstep(0.0, 0.75, foam);
+    // Foam: as the particles churn more, lace thickens into patches, but holes stay open between them.
+    float density = saturate(foamAmount * look.foam.x * 0.85);
+    float shape = foamPattern(q0) * w0 + foamPattern(q1) * (1.0 - w0);
+    float edge = 0.95 - 0.8 * density;
+    float foam = smoothstep(edge, edge + 0.3, shape) * smoothstep(0.02, 0.12, density) * lerp(0.6, 0.95, density);
     float3 foamLight = (sunLux * saturate(dot(n, l) * 0.7 + 0.3) * shadow + skyLux) / PI * 0.85 * look.foam.y;
     colour = lerp(colour, foamLight * f.exposure.x, foam);
     return float4(colour * coverage, coverage);

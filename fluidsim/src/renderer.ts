@@ -33,7 +33,7 @@ import { MAX_OBSTACLES, type SceneId, type SceneSpec } from "./scene/spec";
 import { SceneWorld } from "./scene/world";
 
 /** Particle capacity per quality: room for the starting fill and what emitters and the pour tool add. */
-export const CAPACITY: Record<Quality, number> = { low: 64_000, medium: 120_000, high: 200_000, ultra: 320_000 };
+export const CAPACITY: Record<Quality, number> = { low: 80_000, medium: 140_000, high: 240_000, ultra: 420_000 };
 /** Node spacing of the baked meshes and of the collision volume per quality (m). */
 export const MESH_CELL: Record<Quality, number> = { low: 0.06, medium: 0.045, high: 0.035, ultra: 0.025 };
 const VOLUME_CELL = 0.1;
@@ -358,7 +358,8 @@ export class Renderer {
     this.#pyramid.add(g, { source: "Lighting", target: "Colour pyramid" });
 
     const splats = { buffer: sim.splats, count: sim.capacity };
-    this.#ssfr.add(g, { sceneDepth: names.depth, depth: "Fluid depth", thickness: "Fluid thickness" }, splats, {
+    const fluidIo = { sceneDepth: names.depth, depth: "Fluid depth", thickness: "Fluid thickness", flow: "Fluid flow" };
+    this.#ssfr.add(g, fluidIo, splats, {
       ...view.surface,
       fovY: this.camera.fovY,
     });
@@ -376,6 +377,7 @@ export class Renderer {
       {
         depth: "Fluid depth",
         thickness: "Fluid thickness",
+        flow: "Fluid flow",
         pyramid: "Colour pyramid",
         sceneDepth: names.depth,
         target: "Lighting",

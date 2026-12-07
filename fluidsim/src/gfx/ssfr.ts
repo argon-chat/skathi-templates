@@ -40,7 +40,6 @@ export class ScreenSpaceFluid {
   readonly #thicknessShader: LoadedShader<typeof thicknessShader>;
   readonly #filter: PassOf<typeof filterShader>;
   readonly params = depthShader.structs.SplatParams.writer();
-  readonly #halfParams = depthShader.structs.SplatParams.writer();
   /** Horizontal and vertical, each without and with the plane fit. */
   readonly #filterData = [0, 1, 2, 3].map(() => filterShader.structs.NarrowRangeFilter.writer());
   readonly #groups = new BindGroupCache();
@@ -69,7 +68,10 @@ export class ScreenSpaceFluid {
       fragment: {
         module: this.#thicknessShader.module,
         entryPoint: "splatThicknessFragment",
-        targets: [{ format: "rgba16float", blend: ADDITIVE }],
+        targets: [
+          { format: "rgba16float", blend: ADDITIVE },
+          { format: "rgba16float", blend: ADDITIVE },
+        ],
       },
     });
     this.#filter = new FullscreenPass(device, loadShader(device, filterShader), "fluid smoothing");
@@ -77,11 +79,11 @@ export class ScreenSpaceFluid {
 
   /**
    * Adds the fluid depth, thickness and smoothing passes. Writes `io.depth` (smoothed linear distance,
-   * full resolution) and `io.thickness` (half resolution).
+   * full resolution) and `io.thickness` (full resolution).
    */
   add(
     graph: RenderGraph,
-    io: { sceneDepth: string; depth: string; thickness: string },
+    io: { sceneDepth: string; depth: string; thickness: string; flow: string },
     splats: SplatSource,
     s: SurfaceSettings,
   ) {
@@ -92,14 +94,12 @@ export class ScreenSpaceFluid {
     graph.createTexture(scratch, { format: "r32float" });
     graph.createTexture(zbuffer, { format: "depth32float" });
     graph.createTexture(io.depth, { format: "r32float", visual: "linear-depth" });
-    graph.createTexture(io.thickness, { format: "rgba16float", scale: 0.5, visual: "scalar" });
+    graph.createTexture(io.thickness, { format: "rgba16float", visual: "scalar" });
+    graph.createTexture(io.flow, { format: "rgba16float", visual: "hdr" });
     const w = graph.width;
     const h = graph.height;
-    const hw = Math.max(1, Math.round(w * 0.5));
-    const hh = Math.max(1, Math.round(h * 0.5));
     const size = [s.radiusScale, s.thicknessScale, s.sprayDensity, 0];
     this.params.setAll({ size, target: [w, h, 1 / w, 1 / h] }).upload(this.device);
-    this.#halfParams.setAll({ size, target: [hw, hh, 1 / hw, 1 / hh] }).upload(this.device);
     const pixelsPerMetre = h / (2 * Math.tan(s.fovY / 2));
     this.#filterData.forEach((data, i) => {
       data
@@ -116,7 +116,7 @@ export class ScreenSpaceFluid {
       this.#depthShader.bindGroup("fluid", { splats: splats.buffer, params: this.params }),
     );
     const thicknessGroups = this.#groups.get([this.#thicknessShader, splats.buffer], () =>
-      this.#thicknessShader.bindGroup("fluid", { splats: splats.buffer, params: this.#halfParams }),
+      this.#thicknessShader.bindGroup("fluid", { splats: splats.buffer, params: this.params }),
     );
 
     graph.addPass({
@@ -153,13 +153,14 @@ export class ScreenSpaceFluid {
     graph.addPass({
       name: "Fluid thickness",
       reads: [io.sceneDepth],
-      writes: [io.thickness],
+      writes: [io.thickness, io.flow],
       run: (ctx) => {
         const sceneDepth = ctx.view(io.sceneDepth);
         const pass = ctx.encoder.beginRenderPass({
           label: "fluid thickness",
           colorAttachments: [
             { view: ctx.view(io.thickness), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0] },
+            { view: ctx.view(io.flow), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0] },
           ],
           ...ctx.timing(),
         });
