@@ -8,7 +8,7 @@ export const BAKE_VERSION = 6;
  * Bumped when a generator's code changes what it makes; part of each entry's hash, so only that kind
  * is baked again (the stale file is replaced, or swept once unused).
  */
-export const GENERATOR = { land: 2, volume: 3, mesh: 3, seeds: 1, textures: 1, sky: 1 } as const;
+export const GENERATOR = { land: 2, volume: 3, mesh: 3, seeds: 1, textures: 2, sky: 1 } as const;
 
 const MAGIC = 0x4d495346; // "FSIM"
 const HEADER_WORDS = 12;

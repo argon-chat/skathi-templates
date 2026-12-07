@@ -99,6 +99,7 @@ const water: SceneSpec = {
     gloss: [1, 1, 1],
     clearcoat: 0,
   },
+  surfaces: { lowBand: [1.7, 0.95], coverOnRock: 0.35, dust: 0.5, gravel: 0.35, coverFrom: 2.4, cover: 0.7 },
   emitter: null,
   waves: { amplitude: 0.95, period: 3.4 },
   outflow: 0,
@@ -228,6 +229,7 @@ const slime: SceneSpec = {
     gloss: [0.8, 1, 0.7],
     clearcoat: 1.2,
   },
+  surfaces: { lowBand: [1.1, 0.25], coverOnRock: 0.7, dust: 0.2, gravel: 0.3, coverFrom: -10, cover: 0.5 },
   emitter: { at: [-1.6, 3.0, 0.4], radius: 0.22, velocity: [0.6, -1.0, 0], rate: 3500, temperature: 0, duration: 10 },
   waves: null,
   outflow: 0,
@@ -357,6 +359,7 @@ const lava: SceneSpec = {
     gloss: [1, 1, 1],
     clearcoat: 0,
   },
+  surfaces: { lowBand: [2.2, 1.3], coverOnRock: 0.4, dust: 0.6, gravel: 0.4, coverFrom: 4, cover: 0.5 },
   emitter: {
     at: [-3.0, 2.6, 0],
     radius: 0.28,

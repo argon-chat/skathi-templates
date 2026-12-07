@@ -36,6 +36,8 @@ export const CAPACITY: Record<Quality, number> = { low: 64_000, medium: 120_000,
 /** Node spacing of the baked meshes and of the collision volume per quality (m). */
 export const MESH_CELL: Record<Quality, number> = { low: 0.06, medium: 0.045, high: 0.035, ultra: 0.025 };
 const VOLUME_CELL = 0.1;
+/** Texels on a side of each surface texture per quality. */
+export const TEXTURE_SIZE: Record<Quality, number> = { low: 512, medium: 1024, high: 1024, ultra: 2048 };
 const MARGIN = 2;
 
 export interface ViewSettings {
@@ -196,6 +198,7 @@ export class Renderer {
         terrain: spec.terrain,
         meshCell: MESH_CELL[quality],
         volumeCell: VOLUME_CELL,
+        textureSize: TEXTURE_SIZE[quality],
         fill: {
           boxes: spec.fill,
           domainMin: spec.domainMin,

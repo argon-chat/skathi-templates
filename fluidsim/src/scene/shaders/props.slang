@@ -85,6 +85,28 @@ float3 bumpNormal(float3 p, float3 n, float footprint, float relief)
     return normalize(n - g * relief);
 }
 
+/// `n` tilted by a tangent-space normal `t` of a texture laid on the surface with coordinates `uv`, the
+/// tangent frame taken from the screen derivatives of the position and the coordinates.
+float3 perturb(float3 n, float3 p, float2 uv, float3 t)
+{
+    float3 dp1 = ddx(p);
+    float3 dp2 = ddy(p);
+    float2 duv1 = ddx(uv);
+    float2 duv2 = ddy(uv);
+    float3 dp2perp = cross(dp2, n);
+    float3 dp1perp = cross(n, dp1);
+    float3 tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+    float scale = rsqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-12));
+    return normalize(tangent * scale * t.x + bitangent * scale * t.y + n * t.z);
+}
+
+float3 unpackNormal(float2 xy)
+{
+    float2 n = xy * 2.0 - 1.0;
+    return float3(n, sqrt(saturate(1.0 - dot(n, n))));
+}
+
 /// The ground under `xz`: traced down through the distance volume from the top of the world.
 float groundAt(float2 xz)
 {
@@ -215,16 +237,24 @@ GBufferOut propFragment(PropVarying v)
         // A leaf is not flat: it cups across its width, which the folded strip only hints at.
         float3 t = normalize(cross(n, float3(0.0, 1.0, 0.0)) + 1e-4);
         n = normalize(n + t * v.uv.y * 0.25 * (1.0 - rib));
+        float2 leafUv = float2(along * (blade ? 1.0 : 3.0), v.uv.y * 0.5 + 0.5);
+        float4 c = world.surfaceColour.Sample(world.surfaceSampler, float3(leafUv, SURFACE_LEAF));
+        float4 d = world.surfaceDetail.Sample(world.surfaceSampler, float3(leafUv, SURFACE_LEAF));
+        albedo *= c.rgb / max(dot(c.rgb, float3(0.3333)), 0.02) * 0.9;
+        n = perturb(n, v.world, leafUv, unpackNormal(d.xy));
         roughness = lerp(0.32, 0.55, dry);
         material = MATERIAL_FOLIAGE;
     }
     else if (part == PART_TRUNK)
     {
         // Rings left by fallen fronds, with fibre between them.
-        float rings = frac(along * 30.0 + Perlin.at(float2(v.uv.y * 6.0, along * 4.0)) * 0.3);
-        albedo = float3(0.3, 0.25, 0.19) * (0.7 + 0.45 * smoothstep(0.15, 0.6, rings)) * (0.85 + 0.3 * Perlin.at(v.world.xz * 20.0));
-        cavity = 0.6 + 0.4 * smoothstep(0.0, 0.3, rings);
-        roughness = 0.9;
+        float2 barkUv = float2(v.uv.y, along * 3.0);
+        float4 c = world.surfaceColour.Sample(world.surfaceSampler, float3(barkUv, SURFACE_BARK));
+        float4 d = world.surfaceDetail.Sample(world.surfaceSampler, float3(barkUv, SURFACE_BARK));
+        albedo = c.rgb * (0.85 + 0.3 * Perlin.at(v.world.xz * 20.0));
+        cavity = d.w;
+        roughness = d.z;
+        n = perturb(n, v.world, barkUv, unpackNormal(d.xy));
     }
     else if (part == PART_WOOD)
     {

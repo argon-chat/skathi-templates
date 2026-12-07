@@ -14,6 +14,7 @@
 
 import { loadShader, readBuffer, type LoadedShader } from "skathi:gpu";
 import geometryShader from "./shaders/geometry.slang";
+import surfacesShader from "./shaders/surfaces.slang";
 import { BakeCache } from "./bake-cache";
 import { entryName, GENERATOR, PRODUCT } from "./bake-format";
 import {
@@ -28,6 +29,8 @@ import {
 } from "./bake-protocol";
 import { buildHeightfield, placeRocks } from "./landscape";
 import { HEIGHTFIELD, type Terrain } from "./spec";
+import { recipeFields, SURFACE_SLOTS, SURFACES } from "./surfaces";
+import { buildMips, chainTexels, mipLevels } from "../gfx/texture-mips";
 import { redistance } from "../gfx/mesh/distance";
 import { GrowableF32, GrowableU32 } from "../gfx/mesh/growable";
 import { heightfieldMesh, type Heightfield } from "../gfx/mesh/heightfield";
@@ -61,8 +64,16 @@ async function start() {
   const shader = loadShader(device, geometryShader);
   const pipeline = (entryPoint: "sampleField" | "bakeVertices") =>
     device.createComputePipelineAsync({ label: entryPoint, layout: shader.pipelineLayout, compute: { module: shader.module, entryPoint } });
-  const [sample, vertices] = await Promise.all([pipeline("sampleField"), pipeline("bakeVertices")]);
-  return { device, shader, sample, vertices };
+  const surfaces = loadShader(device, surfacesShader);
+  const surfacePipeline = (entryPoint: "bakeSurface" | "bakeTexels") =>
+    device.createComputePipelineAsync({ label: entryPoint, layout: surfaces.pipelineLayout, compute: { module: surfaces.module, entryPoint } });
+  const [sample, vertices, surface, texels] = await Promise.all([
+    pipeline("sampleField"),
+    pipeline("bakeVertices"),
+    surfacePipeline("bakeSurface"),
+    surfacePipeline("bakeTexels"),
+  ]);
+  return { device, shader, sample, vertices, surfaces, surface, texels };
 }
 let gpu: ReturnType<typeof start> | null = null;
 
@@ -355,6 +366,59 @@ async function bakeFar(
   return packMesh(mesh.positions, mesh.indices, words, mesh.chunks);
 }
 
+/** The scene's surface layers at `size` texels a side: albedo and height, then normal, roughness and occlusion. */
+async function bakeSurfaces(scene: keyof typeof SURFACES, size: number, progress: (f: number) => void): Promise<Uint32Array> {
+  const g = await (gpu ??= start());
+  const { device } = g;
+  const texels = size * size;
+  const colour = device.createBuffer({ size: texels * 16, usage: STORAGE });
+  const material = device.createBuffer({ size: texels * 16, usage: STORAGE });
+  const packed = device.createBuffer({ size: texels * 8, usage: STORAGE });
+  const job = surfacesShader.structs.SurfaceJob.writer().setAll({ size: [size, 0, 0, 0] });
+  job.upload(device);
+  const out = new Uint32Array(texels * SURFACE_SLOTS.length * 2);
+  try {
+    for (const [i, slot] of SURFACE_SLOTS.entries()) {
+      const recipe = surfacesShader.structs.Recipe.writer().setAll(recipeFields(SURFACES[scene][slot]));
+      recipe.upload(device);
+      const group = g.surfaces.bindGroup("surfaces", { job, recipe, colour, material, texels: packed });
+      const encoder = device.createCommandEncoder();
+      for (const pipeline of [g.surface, g.texels]) {
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(Math.ceil(texels / 64));
+        pass.end();
+      }
+      device.queue.submit([encoder.finish()]);
+      const words = new Uint32Array(await readBuffer(device, packed));
+      for (let t = 0; t < texels; t++) {
+        out[i * texels + t] = words[t * 2]!;
+        out[(SURFACE_SLOTS.length + i) * texels + t] = words[t * 2 + 1]!;
+      }
+      progress((i + 1) / SURFACE_SLOTS.length);
+    }
+  } finally {
+    colour.destroy();
+    material.destroy();
+    packed.destroy();
+  }
+  return out;
+}
+
+/** Each layer of `base` (colour layers, then surface layers) followed by its mips, layer after layer. */
+function withMips(base: Uint32Array, size: number): { texels: Uint32Array; levels: number } {
+  const levels = mipLevels(size);
+  const per = chainTexels(size, levels);
+  const layers = base.length / (size * size);
+  const texels = new Uint32Array(per * layers);
+  for (let l = 0; l < layers; l++) {
+    texels.set(base.subarray(l * size * size, (l + 1) * size * size), l * per);
+    buildMips(texels.subarray(l * per, (l + 1) * per), size, levels, l < layers / 2 ? "colour" : "normal");
+  }
+  return { texels, levels };
+}
+
 function halves(v: Float32Array): Uint16Array<ArrayBuffer> {
   const out = new Uint16Array(v.length);
   for (let i = 0; i < v.length; i++) out[i] = toHalf(v[i]!);
@@ -390,6 +454,7 @@ async function bake(request: BakeRequest): Promise<BakeResult> {
   const nearKey = { ...volumeKey, mesh: request.meshCell, gen: [GENERATOR.land, GENERATOR.volume, GENERATOR.mesh] };
   const farKey = { ...volumeKey, gen: [GENERATOR.land, GENERATOR.volume, GENERATOR.mesh] };
   const seedsKey = { ...volumeKey, fill: request.fill, gen: [GENERATOR.land, GENERATOR.volume, GENERATOR.seeds] };
+  const surfacesKey = { recipes: SURFACES[scene], size: request.textureSize, gen: GENERATOR.textures };
 
   const land = await timed("land", async () => {
     const { name, product } = await read("land", landKey, PRODUCT.heightsR32f);
@@ -407,6 +472,7 @@ async function bake(request: BakeRequest): Promise<BakeResult> {
   const nearEntry = await read("near", nearKey, PRODUCT.mesh);
   const farEntry = await read("far", farKey, PRODUCT.mesh);
   const seedsEntry = await read("seeds", seedsKey, PRODUCT.float4s);
+  const surfacesEntry = await read("surfaces", surfacesKey, PRODUCT.textureRgba8);
   const needGpu = !volumeEntry.product || !nearEntry.product || !farEntry.product;
 
   let field: FieldOnGpu | null = null;
@@ -469,6 +535,25 @@ async function bake(request: BakeRequest): Promise<BakeResult> {
       return { seeds, count: out.count };
     });
 
+    const surfaces = await timed("surfaces", async () => {
+      const size = request.textureSize;
+      let base: Uint32Array;
+      if (surfacesEntry.product) base = new Uint32Array(surfacesEntry.product.bytes.slice().buffer);
+      else {
+        post("Painting rock, sand and leaves", 0.97);
+        base = await bakeSurfaces(scene, size, (f) => post("Painting rock, sand and leaves", 0.97 + f * 0.02));
+        await cache
+          .write(surfacesEntry.name, {
+            format: PRODUCT.textureRgba8,
+            size: [size, size, SURFACE_SLOTS.length * 2],
+            mips: 1,
+            bytes: new Uint8Array(base.buffer),
+          })
+          .catch(() => {});
+      }
+      return withMips(base, size);
+    });
+
     post("Ready", 1);
     const heights = land.slice().buffer;
     return {
@@ -481,6 +566,7 @@ async function bake(request: BakeRequest): Promise<BakeResult> {
       near,
       far,
       seeds: seeds.seeds.buffer as ArrayBuffer,
+      surfaces: { size: request.textureSize, levels: surfaces.levels, texels: surfaces.texels.buffer as ArrayBuffer },
       count: seeds.count,
       timings,
       cached,
@@ -500,7 +586,7 @@ self.onmessage = async (event) => {
       return;
     }
     const reply = await bake(message);
-    self.postMessage(reply, [reply.sdf, reply.heights, reply.near.bytes, reply.far.bytes, reply.seeds]);
+    self.postMessage(reply, [reply.sdf, reply.heights, reply.near.bytes, reply.far.bytes, reply.seeds, reply.surfaces.texels]);
   } catch (e) {
     self.postMessage({ id: message.id, error: e instanceof Error ? `${e.message}\n${e.stack ?? ""}` : String(e) });
   }

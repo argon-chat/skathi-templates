@@ -139,6 +139,21 @@ export interface Look {
   clearcoat: number;
 }
 
+/** Where each surface layer shows (see `surfaces.ts`). */
+export interface SurfaceMix {
+  /** World heights between which rock turns to its low layer: fully above the first, fully below the second. */
+  lowBand: [number, number];
+  /** Cover (moss, soil, ash) on the tops of rocks, 0 to 1. */
+  coverOnRock: number;
+  /** Floor (sand, ash) settled in hollows on rocks, 0 to 1. */
+  dust: number;
+  /** Gravel patches on the ground, 0 to 1. */
+  gravel: number;
+  /** Height above which the ground turns to cover, and how much of it does. */
+  coverFrom: number;
+  cover: number;
+}
+
 export interface Emitter {
   /** World position and radius (m). */
   at: Vec3;
@@ -170,6 +185,7 @@ export interface SceneSpec {
   fillTemperature: number;
   material: Material;
   look: Look;
+  surfaces: SurfaceMix;
   emitter: Emitter | null;
   waves: Waves | null;
   /** Metres inside the +x end of the domain past which the fluid flows away; 0 keeps it all. */
@@ -199,7 +215,16 @@ export function shapeFields(t: Terrain, style: number, volume: Box, obstacles: r
 }
 
 /** The numbers of `SceneLook`. */
-export function lookFields(look: Look, style: number, domainMin: Vec3, cell: number, grid: Vec3, paddle = -1e4) {
+export function lookFields(
+  look: Look,
+  mix: SurfaceMix,
+  tiles: readonly number[],
+  style: number,
+  domainMin: Vec3,
+  cell: number,
+  grid: Vec3,
+  paddle = -1e4,
+) {
   return {
     domain: [...domainMin, cell],
     grid: [...grid, style],
@@ -214,5 +239,9 @@ export function lookFields(look: Look, style: number, domainMin: Vec3, cell: num
     lava: [look.lavaGlow, look.crustDarkness, look.crustScale, 0],
     gloss: [...look.gloss, look.clearcoat],
     waves: [paddle, 0, 0, 0],
+    rockLayers: [...mix.lowBand, mix.coverOnRock, mix.dust],
+    groundLayers: [mix.gravel, mix.coverFrom, mix.cover, 0],
+    tiles: tiles.slice(0, 4),
+    moreTiles: [...tiles.slice(4, 7), 0],
   };
 }

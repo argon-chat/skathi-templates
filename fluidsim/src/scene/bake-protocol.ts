@@ -1,15 +1,17 @@
 import type { Vec3 } from "../gfx/math";
-import type { Box, Terrain } from "./spec";
+import type { Box, SceneId, Terrain } from "./spec";
 
 export interface BakeRequest {
   id: number;
-  scene: string;
+  scene: SceneId;
   /** Bake again even when the cache has it. */
   force: boolean;
   terrain: Terrain;
   /** Node spacing of the detailed meshes and of the collision volume (m). */
   meshCell: number;
   volumeCell: number;
+  /** Texels on a side of each surface texture. */
+  textureSize: number;
   fill: {
     boxes: Box[];
     /** World position of grid node (0, 0, 0) and the cell size (m). */
@@ -47,6 +49,8 @@ export interface BakeResult {
   /** Particle seeds: x, y, z in cells and temperature, four floats each. */
   seeds: ArrayBuffer;
   count: number;
+  /** The surface textures: each layer's rgba8 texels and mips (`withMips` in the worker). */
+  surfaces: { size: number; levels: number; texels: ArrayBuffer };
   /** Milliseconds each product took, from the cache or baked. */
   timings: Record<string, number>;
   /** Which products came from the cache. */

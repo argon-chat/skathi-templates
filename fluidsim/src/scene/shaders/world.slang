@@ -43,7 +43,23 @@ public struct SceneLook
     public float4 gloss;
     /// x: world x of the wave paddle's face (-1e4 without one); the domain behind it is open sea.
     public float4 waves;
+    /// x, y: world heights between which rock turns to its low layer; z: cover on rock tops; w: floor
+    /// settled in hollows on rocks.
+    public float4 rockLayers;
+    /// x: gravel on the ground; y: height above which the ground turns to cover; z: how much does.
+    public float4 groundLayers;
+    /// Tile size (m) of the surface slots: rock, low rock, floor, gravel; then cover, bark, leaf.
+    public float4 tiles;
+    public float4 moreTiles;
 };
+
+public static const float SURFACE_ROCK = 0.0;
+public static const float SURFACE_ROCK_LOW = 1.0;
+public static const float SURFACE_FLOOR = 2.0;
+public static const float SURFACE_GRAVEL = 3.0;
+public static const float SURFACE_COVER = 4.0;
+public static const float SURFACE_BARK = 5.0;
+public static const float SURFACE_LEAF = 6.0;
 
 public struct WorldBlock
 {
@@ -56,6 +72,10 @@ public struct WorldBlock
     /// Per grid column: y = the highest fluid particle (cells × 256, -1 where there is none), z = its
     /// hottest particle (temperature × 1000).
     public StructuredBuffer<int4> columns;
+    /// One layer per surface slot: rgb albedo (sRGB) and height; normal xy, roughness, occlusion.
+    public Texture2DArray<float4> surfaceColour;
+    public Texture2DArray<float4> surfaceDetail;
+    public SamplerState surfaceSampler;
 };
 
 /// The land's height under world `xz`, bilinear.

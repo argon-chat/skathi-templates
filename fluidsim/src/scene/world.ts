@@ -3,8 +3,10 @@ import sceneryShader from "./shaders/scenery.slang";
 import { samplers } from "../gfx/fullscreen";
 import type { Vec3 } from "../gfx/math";
 import { decodeMesh, type MeshChunk } from "../gfx/mesh/packed";
+import { chainTexels } from "../gfx/texture-mips";
 import { uploadVolume } from "../gfx/textures";
 import type { BakeResult, MeshBytes } from "./bake-protocol";
+import { surfaceTiles } from "./surfaces";
 import { HEIGHTFIELD, lookFields, shapeFields, STYLE, type Box, type SceneSpec } from "./spec";
 
 export interface Obstacle {
@@ -40,6 +42,56 @@ export class SceneMesh {
   }
 }
 
+const surfaceSamplers = new WeakMap<GPUDevice, GPUSampler>();
+
+/** Repeating, trilinear and anisotropic: surface textures are seen at grazing angles all the time. */
+function surfaceSampler(device: GPUDevice): GPUSampler {
+  let s = surfaceSamplers.get(device);
+  if (!s) {
+    s = device.createSampler({
+      label: "surfaces",
+      addressModeU: "repeat",
+      addressModeV: "repeat",
+      magFilter: "linear",
+      minFilter: "linear",
+      mipmapFilter: "linear",
+      maxAnisotropy: 16,
+    });
+    surfaceSamplers.set(device, s);
+  }
+  return s;
+}
+
+/** The two surface texture arrays from the worker's texels: colour layers, then detail layers, each with its mips. */
+function uploadSurfaces(device: GPUDevice, s: BakeResult["surfaces"], scene: string): [GPUTexture, GPUTexture] {
+  const texels = new Uint32Array(s.texels);
+  const per = chainTexels(s.size, s.levels);
+  const layers = texels.length / per / 2;
+  const make = (format: GPUTextureFormat, half: number, what: string) => {
+    const texture = device.createTexture({
+      label: `${scene} surface ${what}`,
+      size: [s.size, s.size, layers],
+      format,
+      mipLevelCount: s.levels,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    for (let layer = 0; layer < layers; layer++) {
+      let offset = (half * layers + layer) * per;
+      for (let mip = 0, size = s.size; mip < s.levels; mip++, size = Math.max(1, size >> 1)) {
+        device.queue.writeTexture(
+          { texture, mipLevel: mip, origin: [0, 0, layer] },
+          texels.subarray(offset, offset + size * size),
+          { bytesPerRow: size * 4, rowsPerImage: size },
+          [size, size, 1],
+        );
+        offset += size * size;
+      }
+    }
+    return texture;
+  };
+  return [make("rgba8unorm-srgb", 0, "colour"), make("rgba8unorm", 1, "detail")];
+}
+
 /**
  * The scene's half of what the passes bind (`ParameterBlock<WorldBlock> world`): its shape, its look,
  * the collision volume, the land's height field and the fluid's columns; and the baked meshes the
@@ -55,6 +107,9 @@ export class SceneWorld {
   readonly near: SceneMesh;
   readonly far: SceneMesh;
   readonly volume: Box;
+  /** Albedo and height; normal, roughness and occlusion: one layer per surface slot, with mips. */
+  readonly surfaceColour: GPUTexture;
+  readonly surfaceDetail: GPUTexture;
 
   constructor(
     private readonly device: GPUDevice,
@@ -76,10 +131,11 @@ export class SceneWorld {
       HEIGHTFIELD.size,
       HEIGHTFIELD.size,
     ]);
+    [this.surfaceColour, this.surfaceDetail] = uploadSurfaces(device, baked.surfaces, spec.id);
     this.near = new SceneMesh(device, baked.near, `${spec.id} near`);
     this.far = new SceneMesh(device, baked.far, `${spec.id} far`);
     this.writeShape();
-    this.look.setAll(lookFields(spec.look, STYLE[spec.id], spec.domainMin, cell, grid)).upload(device);
+    this.look.setAll(lookFields(spec.look, spec.surfaces, surfaceTiles(spec.id), STYLE[spec.id], spec.domainMin, cell, grid)).upload(device);
     const shader = loadShader(device, sceneryShader);
     this.group = shader.bindGroup(
       "world",
@@ -90,6 +146,9 @@ export class SceneWorld {
         heights: this.heights.createView(),
         linear: samplers(device).linear,
         columns,
+        surfaceColour: this.surfaceColour.createView({ dimension: "2d-array" }),
+        surfaceDetail: this.surfaceDetail.createView({ dimension: "2d-array" }),
+        surfaceSampler: surfaceSampler(device),
       },
       "world",
     );
@@ -104,7 +163,7 @@ export class SceneWorld {
   /** Rewrites the look after the panel changed it, and where the wave paddle stands (world x). */
   updateLook(cell: number, grid: Vec3, paddle?: number) {
     this.look
-      .setAll(lookFields(this.spec.look, STYLE[this.spec.id], this.spec.domainMin, cell, grid, paddle))
+      .setAll(lookFields(this.spec.look, this.spec.surfaces, surfaceTiles(this.spec.id), STYLE[this.spec.id], this.spec.domainMin, cell, grid, paddle))
       .upload(this.device);
   }
 
@@ -113,5 +172,7 @@ export class SceneWorld {
     this.heights.destroy();
     this.near.destroy();
     this.far.destroy();
+    this.surfaceColour.destroy();
+    this.surfaceDetail.destroy();
   }
 }

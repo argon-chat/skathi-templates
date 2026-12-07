@@ -39,6 +39,7 @@ const colourTargets = (out: GBufferNames) => [out.albedo, out.normals, out.emiss
 /** The baked meshes of the land and rocks, culled by chunk against the view: the first opaque pass. */
 export class SceneryPass {
   readonly #pipeline: GPURenderPipeline;
+  readonly #depthPipeline: GPURenderPipeline;
   readonly #shadowPipeline: GPURenderPipeline;
   /** Triangles drawn last frame, of how many. */
   drawn = { triangles: 0, total: 0 };
@@ -58,6 +59,13 @@ export class SceneryPass {
         entryPoint: "sceneryFragment",
         targets: GBUFFER_FORMATS.map((format) => ({ format })),
       },
+      primitive: { topology: "triangle-list", cullMode: "back", frontFace: "ccw" },
+      depthStencil: { format: "depth32float", depthWriteEnabled: false, depthCompare: "less-equal" },
+    });
+    this.#depthPipeline = device.createRenderPipeline({
+      label: "scenery depth",
+      layout: shader.pipelineLayout,
+      vertex: { module: shader.module, entryPoint: "sceneryVertex", buffers },
       primitive: { topology: "triangle-list", cullMode: "back", frontFace: "ccw" },
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
     });
@@ -100,6 +108,27 @@ export class SceneryPass {
     graph.createTexture(out.occlusion, { format: "rgba8unorm", visual: "color" });
     graph.createTexture(out.motion, { format: "rg16float", visual: "color" });
     graph.createTexture(out.depth, { format: "depth32float", visual: "depth" });
+    let planes: Float32Array | null = null;
+    graph.addPass({
+      name: "Depth prepass (scenery meshes)",
+      reads: [],
+      writes: [out.depth],
+      run: (ctx) => {
+        const pass = ctx.encoder.beginRenderPass({
+          label: "scenery depth",
+          colorAttachments: [],
+          depthStencilAttachment: { view: ctx.view(out.depth), depthLoadOp: "clear", depthStoreOp: "store", depthClearValue: 1 },
+          ...ctx.timing(),
+        });
+        pass.setPipeline(this.#depthPipeline);
+        pass.setBindGroup(0, this.frame.group);
+        pass.setBindGroup(1, world.group);
+        const vp = this.frame.viewProj;
+        planes = vp ? frustumPlanes(vp) : null;
+        this.drawn = this.#drawMeshes(pass, world, planes);
+        pass.end();
+      },
+    });
     graph.addPass({
       name: "G-buffer (scenery meshes)",
       reads: [],
@@ -113,14 +142,13 @@ export class SceneryPass {
             storeOp: "store" as const,
             clearValue: [0, 0, 0, 0],
           })),
-          depthStencilAttachment: { view: ctx.view(out.depth), depthLoadOp: "clear", depthStoreOp: "store", depthClearValue: 1 },
+          depthStencilAttachment: { view: ctx.view(out.depth), depthLoadOp: "load", depthStoreOp: "store" },
           ...ctx.timing(),
         });
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.frame.group);
         pass.setBindGroup(1, world.group);
-        const vp = this.frame.viewProj;
-        this.drawn = this.#drawMeshes(pass, world, vp ? frustumPlanes(vp) : null);
+        this.#drawMeshes(pass, world, planes);
         pass.end();
       },
     });
