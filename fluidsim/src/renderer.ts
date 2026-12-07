@@ -1,10 +1,10 @@
 // The frame, as an ordered list of graph passes (see README.md for the walk-through):
 //
-//   Fluid simulation → Ambient probe → G-buffer (scenery meshes) → Props → G-buffer (open sea, obstacles) →
-//   Sun shadow map → Sun shadows →
+//   Fluid simulation → Sky LUTs and environment (when the sky changes) → Depth prepass → G-buffer (scenery
+//   meshes) → Props → G-buffer (open sea, obstacles) → Sun shadow cascades → Sun shadows →
 //   Ambient occlusion (+ blur) → Deferred lighting → Sky → Colour pyramid → Fluid depth → Fluid thickness →
 //   Fluid smoothing → Whitewater foam → Fluid surface → Spray and embers → Whitewater spray → Fog → Pick →
-//   Temporal anti-aliasing → post stack (or the frame debugger's view) → canvas.
+//   Temporal anti-aliasing → Exposure histogram → post stack (or the frame debugger's view) → canvas.
 
 import { GpuTimer, type GpuTimes } from "skathi:gpu";
 import { AmbientOcclusionPass } from "./gfx/ao";
