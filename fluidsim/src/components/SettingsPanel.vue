@@ -45,7 +45,7 @@ const solver: ParamSchema[] = [
 ];
 
 const material = computed<ParamSchema[]>(() => [
-  n("viscosity", "Viscosity", 0, 0.8, 0.01, 2),
+  n("viscosity", "Viscosity", 0, 2, 0.01, 2),
   n("stiffness", "Stiffness", 0.3, 6, 0.05),
   n("restDensity", "Rest density", 2, 8, 0.1),
   n("cohesion", "Cohesion", 0, 1),
@@ -62,6 +62,7 @@ const material = computed<ParamSchema[]>(() => [
     : []),
   ...(style.value === "water" ? [n("foamSpeed", "Foam speed", 0.2, 3), n("impactFoam", "Impact foam", 0, 2)] : []),
   n("friction", "Wall friction", 0, 1),
+  ...(style.value === "slime" ? [n("adhesion", "Adhesion", 0, 3)] : []),
 ]);
 
 const tool: ParamSchema[] = [

@@ -138,6 +138,18 @@ struct DeferredLighting : IFullscreenPass
                 sunAtSurface *= 1.0 + c * look.water.x * exp(-under * 0.6);
             }
         }
+        else if (look.grid.w == 1u)
+        {
+            // Slime leaves a glossy film on the rock it has run over, a tinted coat below the highest line
+            // it reached that thins out lower down, and rock it touches now darkens where it meets it.
+            float reached = wetLine(world, p.xz);
+            float film = smoothstep(reached + 0.03, reached - 0.05, p.y) * smoothstep(reached - 1.2, reached - 0.3, p.y);
+            float top = fluidTop(world, p.xz);
+            float contact = smoothstep(0.08, 0.0, abs(p.y - top));
+            float3 coat = look.scatter.rgb * 0.6 + base * 0.35;
+            base = lerp(base, coat, film * 0.75) * (1.0 - contact * 0.45);
+            roughness = lerp(roughness, 0.12, max(film * 0.9, contact));
+        }
         base *= 1.0 - wetness * look.water.z;
         roughness = lerp(roughness, 0.08, wetness * 0.85);
 

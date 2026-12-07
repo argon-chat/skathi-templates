@@ -1,5 +1,5 @@
-// Scenery props: palms, shrubs, ferns, grass, pebbles, seaweed, driftwood, mushrooms, roots, stalagmites and
-// basalt columns, built as triangle meshes here once and drawn instanced into the G-buffer by `PropsPass`.
+// Scenery props: palms, shrubs, ferns, grass, pebbles and shells, driftwood, mushrooms, stalagmites and basalt
+// columns, built as triangle meshes here once and drawn instanced into the G-buffer by `PropsPass`.
 // Every kind lives in one vertex buffer; a scene lists clusters of them and `scatterProps` turns those into
 // instances.
 
@@ -11,10 +11,8 @@ export const PROP_KINDS = [
   "fern",
   "grass",
   "pebble",
-  "seaweed",
   "driftwood",
   "mushroom",
-  "root",
   "stalagmite",
   "column",
 ] as const;
@@ -388,36 +386,6 @@ function pebble(b: Builder) {
   b.leaf = 0;
 }
 
-/** Strands of weed washed up along the tide line, lying flat on the sand. */
-function seaweed(b: Builder) {
-  const rnd = random(37);
-  for (let k = 0; k < 9; k++) {
-    const x0 = (rnd() - 0.5) * 0.6;
-    const z0 = (rnd() - 0.5) * 0.3;
-    const yaw = (rnd() - 0.5) * 1.2;
-    const len = 0.4 + rnd() * 0.5;
-    const spine: V3[] = [];
-    for (let i = 0; i <= 8; i++) {
-      const s = i / 8;
-      const wave = 0.06 * Math.sin(s * 7 + k);
-      spine.push([
-        x0 + Math.cos(yaw) * s * len - Math.sin(yaw) * wave,
-        0.01,
-        z0 + Math.sin(yaw) * s * len + Math.cos(yaw) * wave,
-      ]);
-    }
-    b.leaf = rnd();
-    b.strip(
-      spine,
-      (t) => (0.03 + 0.01 * Math.sin(t * 17 + k)) * (1 - t * 0.4),
-      PART.leaf,
-      () => 0,
-      0.05,
-    );
-  }
-  b.leaf = 0;
-}
-
 function shrub(b: Builder) {
   const rnd = random(11);
   for (let k = 0; k < 26; k++) {
@@ -502,23 +470,6 @@ function mushroom(b: Builder) {
   b.cap(rim.slice().reverse(), [0, 0.2, 0], [0, -1, 0], PART.cap, 0);
 }
 
-function root(b: Builder) {
-  const path: V3[] = [];
-  for (let i = 0; i <= 12; i++) {
-    const t = i / 12;
-    path.push([t * 1.4, Math.sin(t * Math.PI) * 0.12 - 0.02, 0.25 * Math.sin(t * 4)]);
-  }
-  b.tube(
-    path,
-    path.map((_, i) => 0.055 - 0.035 * (i / 12)),
-    6,
-    PART.wood,
-    () => 0,
-    0.3,
-    9,
-  );
-}
-
 function stalagmite(b: Builder) {
   const path: V3[] = [];
   for (let i = 0; i <= 10; i++) path.push([0.03 * Math.sin(i * 0.9), (i / 10) * 1.0, 0.02 * Math.cos(i * 1.3)]);
@@ -570,10 +521,8 @@ const BUILDERS: Record<PropKind, (b: Builder) => void> = {
   fern,
   grass,
   pebble,
-  seaweed,
   driftwood,
   mushroom,
-  root,
   stalagmite,
   column,
 };
@@ -586,10 +535,8 @@ function perKind<T>(f: (kind: PropKind) => T): Record<PropKind, T> {
     fern: f("fern"),
     grass: f("grass"),
     pebble: f("pebble"),
-    seaweed: f("seaweed"),
     driftwood: f("driftwood"),
     mushroom: f("mushroom"),
-    root: f("root"),
     stalagmite: f("stalagmite"),
     column: f("column"),
   };
@@ -613,7 +560,7 @@ export interface PropInstances {
 }
 
 /** Kinds that lie along the ground rather than stand on one point of it. */
-const DRAPED = new Set<PropKind>(["driftwood", "root", "seaweed"]);
+const DRAPED = new Set<PropKind>(["driftwood"]);
 
 /** Turns a scene's clusters into instances, grouped by kind. */
 export function scatterProps(clusters: readonly PropCluster[], seed: number): PropInstances {

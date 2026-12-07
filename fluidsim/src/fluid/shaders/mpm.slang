@@ -96,6 +96,9 @@ struct SimParams
     /// x: whitewater shed per unit of foam per solver unit, y: the frame's step (solver units), z: whitewater
     /// lifetime (solver units), w: whitewater capacity.
     float4 whitewater;
+    /// x: adhesion, the speed away from rock it holds back each step (cells per unit, 0 none); y: the
+    /// largest stress a particle may carry (0 no limit).
+    float4 contact;
 };
 
 struct Sim
@@ -285,6 +288,10 @@ void p2gForce(uint3 id : SV_DispatchThreadID)
     pressure = max(pressure, -k.fluid.w * stiffness);
     float3x3 C = rows(pt.c0, pt.c1, pt.c2);
     float3x3 strain = C + transpose(C);
+    // The explicit step damps a velocity difference by viscosity × 4 × volume × dt each step: past about a
+    // third it overshoots and the fluid blows up. Thick slime keeps its viscosity under that bound where
+    // it is sparse, and its total stress is clamped, so it stays thick without going unstable.
+    viscosity = min(viscosity, 0.3 / (volume * 4.0 * k.step.x));
     float3x3 stress = float3x3(-pressure, 0, 0, 0, -pressure, 0, 0, 0, -pressure) + viscosity * strain;
     if (shear > 0.0)
     {
@@ -296,6 +303,9 @@ void p2gForce(uint3 id : SV_DispatchThreadID)
         float size = sqrt(dot(e[0], e[0]) + dot(e[1], e[1]) + dot(e[2], e[2]));
         stress += (shear / J) * e * min(1.0, 0.8 / max(size, 1e-6));
     }
+    float magnitude = sqrt(dot(stress[0], stress[0]) + dot(stress[1], stress[1]) + dot(stress[2], stress[2]));
+    if (k.contact.y > 0.0 && magnitude > k.contact.y)
+        stress *= k.contact.y / magnitude;
     float3x3 term = stress * (-volume * 4.0 * k.step.x);
     for (int gz = 0; gz < 3; gz++)
         for (int gy = 0; gy < 3; gy++)
@@ -358,16 +368,26 @@ void updateGrid(uint3 id : SV_DispatchThreadID)
         v.x = k.walls.w;
 
     float phi = solidDistance(node);
-    if (phi < 1.0)
+    if (phi < 1.5)
     {
         float3 nrm = solidNormal(node);
         float vn = dot(v, nrm);
-        if (vn < 0.0)
+        if (vn < 0.0 && phi < 1.0)
         {
             float3 vt = v - vn * nrm;
             float lt = length(vt);
             float keep = lt > 1e-6 ? max(0.0, 1.0 - k.walls.y * -vn / lt) : 0.0;
             v = vt * keep;
+        }
+        else if (k.contact.x > 0.0)
+        {
+            // Adhesion: up to a limit, fluid next to rock does not pull away from it, so slime clings,
+            // coats and hangs under overhangs until its own weight tears a drip loose; sliding along
+            // the rock it drags.
+            float hold = k.contact.x * saturate(1.5 - phi);
+            v -= nrm * clamp(vn, 0.0, hold);
+            float3 vt = v - dot(v, nrm) * nrm;
+            v -= vt * 0.12 * saturate(1.5 - phi);
         }
     }
 
@@ -585,7 +605,11 @@ void clearColumns(uint3 id : SV_DispatchThreadID)
     if (id.x >= g.x * g.z)
         return;
     int reached = sim.columns[id.x].top.load();
-    sim.columns[id.x].wet = max(reached, sim.columns[id.x].wet - 2);
+    // Water dries in seconds; slime's film stays much longer.
+    int dry = sim.params.counts.z == 1u ? 0 : 2;
+    if (sim.params.counts.z == 1u && (sim.params.counts.y & 7u) == 0u)
+        dry = 1;
+    sim.columns[id.x].wet = max(reached, sim.columns[id.x].wet - dry);
     sim.columns[id.x].top.store(-1);
     sim.columns[id.x].heat.store(0);
 }

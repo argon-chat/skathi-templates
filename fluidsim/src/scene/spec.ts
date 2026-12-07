@@ -68,6 +68,10 @@ export interface Material {
   foamKeep: number;
   impactFoam: number;
   friction: number;
+  /** How hard the fluid clings to rock, in multiples of its weight: above 1 it hangs under overhangs. */
+  adhesion: number;
+  /** The largest stress a particle carries (0 no limit): keeps thick, elastic fluids stable. */
+  stressLimit: number;
 }
 
 export interface Look {

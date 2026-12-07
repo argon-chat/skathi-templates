@@ -115,14 +115,15 @@ public float rockDistance(SceneShape s, float3 p, float octaves)
     if (octaves > 0.0 && disp > 0.0 && d < disp * 2.0 + 0.2)
     {
         // Broad creases cut the blob into faces, finer noise roughens them, and thin strata band them.
-        // The bedding planes weather back unevenly: each layer ends in a ledge with an overhang under it.
+        // The bedding planes weather back unevenly: each layer stands out as a ledge over a recess.
         float3 q = p * 0.9 + s.boundsMax.w * 7.0;
         float creases = abs(Simplex.at(q * 0.8));
         float n = fbm<Simplex>(q * 1.6, octaves, 2.2, 0.45);
         float strata = sin(p.y * 11.0 + n * 2.0) * 0.5 + 0.5;
         float layer = p.y * 3.2 + n * 0.9 + Simplex.at(q * 0.35) * 0.8;
-        float ledge = smoothstep(0.6, 0.95, frac(layer)) - frac(layer) * 0.5;
-        d += (creases * 0.9 - 0.25 + n * 0.45 + strata * 0.1 - ledge * 0.35) * disp;
+        // Continuous, and no steeper than the march can follow: a jump would draw curtains.
+        float ledge = smoothstep(0.3, 0.75, frac(layer)) * smoothstep(1.0, 0.8, frac(layer));
+        d += (creases * 0.9 - 0.25 + n * 0.45 + strata * 0.1 - ledge * 0.22) * disp;
     }
     return d;
 }

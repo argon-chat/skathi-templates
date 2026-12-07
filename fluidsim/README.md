@@ -14,7 +14,7 @@ bun test
 
 | Folder            | What it holds                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------- |
-| `src/gfx/`        | The app-agnostic renderer: render graph, texture pool, camera, sky, SSFR, fog, post, Volume.      |
+| `src/gfx/`        | The app-agnostic renderer: render graph, texture pool, camera, sky, SSFR, GTAO, TAA, fog, post.   |
 | `src/fluid/`      | The MLS-MPM simulation and the fluid's own passes (surface, spray, whitewater, pick).             |
 | `src/scene/`      | Scene specs, the procedural terrain and props, the scenery passes, the bake worker and its cache. |
 | `src/components/` | The editor UI: settings panel, Volume panel, frame debugger.                                      |
@@ -36,6 +36,14 @@ with no sorting.
 Each substep is `clearGrid`, `p2gMass` and `p2gForce` (mass, momentum and stress, as an integer fixed-point
 scatter because WGSL has no float atomics), `updateGrid` (gravity, tools, wave paddle, SDF collisions with friction), `g2p` (new
 velocity, affine matrix, deformation gradient with yield, temperature), then `emit` for pours and vents.
+
+The explicit step goes unstable once viscosity damps a velocity difference by more than about a third per
+step, so `p2gForce` keeps each particle's viscosity under that bound where the fluid is sparse and clamps
+its total stress; slime can then be thick and elastic without blowing up. Slime also clings: next to rock,
+`updateGrid` holds back motion away from it up to a multiple of its weight (the material's adhesion) and
+drags motion along it, so slime coats a rock, hangs under an overhang and tears off in drips when enough of
+it pulls. Each grid column also remembers how high the fluid last reached (`clearColumns`), lowering it
+slowly: lighting turns that into wet rock and sand for water and a glossy film for slime.
 `splat` writes the particles the renderer draws. Quality sets the cell size, and the particle budget follows:
 64k (low), 120k (medium), 200k (high), 320k (ultra).
 
@@ -59,44 +67,63 @@ can be shown on its own with the frame debugger (the layers button in the title 
    when the sky changes.
 3. **G-buffer (scenery)** (`scene/passes.ts`, `gbuffer.slang`): ray-marches the baked distance field plus the
    rocks and obstacles, writes albedo and roughness, normals, emission and scene depth. Past the volume
-   it marches the analytic ground, the open sea and distant islands out to the horizon.
-4. **Props** (`scene/props.ts`, `props.slang`): palms, shrubs, grass, driftwood, mushrooms, roots,
-   stalagmites and basalt columns, rasterized as instanced meshes into the same G-buffer with a depth test
-   against the marched scenery. Fronds and grass blades are cut into leaflets in the fragment shader and
-   sway in the wind.
-5. **Sun shadows** (`shadows.slang`): a soft shadow marched through the same field toward the sun, then
-   contact shadows: a short march toward the sun through the depth buffer, which also casts the props'
-   shadows.
-6. **Ambient occlusion** and **Ambient occlusion blur** (`gfx/ao.ts`, `ao.slang`, `ao-blur.slang`):
-   screen-space occlusion from twelve depth taps around each pixel, then a separable depth-aware blur. Lighting
-   multiplies it into the ambient term with the cavity the materials store.
-7. **Deferred lighting** (`lighting.slang`): GGX specular and Lambert diffuse under the sun (lux) and the SH
-   ambient, with caustics under water, wet darkening at the waterline, sunlight through leaves from behind,
-   and the lava's glow on the rock around it. Values are pre-exposed: luminance in cd/m² times
-   `1 / (1.2 · 2^EV100)`.
-8. **Sky** (`sky-pass.slang`): single Rayleigh and Mie scattering in physical units (sun in lux, sky in
+   it marches the analytic ground, one headland across the bay and the open sea out to the horizon. The
+   sea (`ocean.slang`) is thirty wave trains from 60 m down to centimetres with peaked crests; each fades
+   out once a pixel covers its wavelength and its slope goes into the roughness instead, so it is sharp up
+   close and does not shimmer toward the horizon. Next to the simulated water it eases to that water's
+   level and calms, so the two meet at one height.
+4. **Props** (`scene/props.ts`, `props.slang`): palms, shrubs, ferns, grass, pebbles and shells,
+   driftwood, mushrooms, stalagmites and basalt columns, rasterized as instanced meshes into the same
+   G-buffer with a depth test against the marched scenery. Every leaflet of a palm frond or fern is its own
+   folded strip of geometry with its own shade, and palms carry coconuts and dry old fronds. Plants sway
+   in gusts that cross the scene and their leaves flutter.
+5. **Sun shadow map (props)** (`propShadowVertex`): the props' depth seen from the sun, 2048² over 22 m
+   around the scene, orthographic.
+6. **Sun shadows** (`shadows.slang`): a soft shadow marched through the distance field toward the sun for
+   the scenery, the props' shadow map filtered with percentage-closer soft shadows (a blocker search sets
+   the penumbra from the sun's size, a rotated Vogel disc filters it), then contact shadows: a short march
+   toward the sun through the depth buffer. The open sea receives them too.
+7. **Ambient occlusion** and **Ambient occlusion blur** (`gfx/ao.ts`, `ao.slang`, `ao-blur.slang`):
+   ground-truth ambient occlusion (GTAO, Jimenez et al. 2016): three slices of eight steps a side, turned
+   every frame, integrate the visible arc against the cosine and return a bent normal, then a depth-aware
+   blur. Lighting takes ambient light from the bent normal, multiplies the occlusion with the cavity the
+   materials store, and derives specular occlusion from it.
+8. **Deferred lighting** (`lighting.slang`): GGX specular and Lambert diffuse under the sun (lux) and the SH
+   ambient, sky reflections that blur toward the probe with roughness, caustics under water, wet sand and
+   rock below where the water last reached, slime's film, sunlight through leaves from behind, and the
+   lava's glow on the rock around it. The open sea is shaded with the simulated water's model: sunlight
+   absorbed on its slant down to the sand, the sand absorbed back up along the bent view, in-scattering
+   between, deep blue offshore, light through backlit crests, sky and sun glitter by Fresnel and foam.
+   Values are pre-exposed: luminance in cd/m² times `1 / (1.2 · 2^EV100)`.
+9. **Sky** (`sky-pass.slang`): single Rayleigh and Mie scattering in physical units (sun in lux, sky in
    cd/m²) and a layer of clouds behind the scenery.
-9. **Colour pyramid** (`gfx/pyramid.ts`): the lit frame with a full mip chain, what refraction and rough
-   reflections read.
-10. **Fluid depth, thickness, smoothing** (`gfx/ssfr.ts`): screen-space fluid rendering. Splats render as
+10. **Colour pyramid** (`gfx/pyramid.ts`): the lit frame with a full mip chain, what refraction and rough
+    reflections read.
+11. **Fluid depth, thickness, smoothing** (`gfx/ssfr.ts`): screen-space fluid rendering. Splats render as
     sphere impostors into a depth target and additively into thickness; lone particles shrink so they don't
     show as balls. A narrow-range filter smooths depth into one surface: later rounds compare taps with the
     plane along the local slope, so water seen at a grazing angle smooths instead of breaking into terraces,
-    and taps behind it fade out softly rather than at a hard cut.
-11. **Whitewater foam** (`whitewater.slang`): foam particles splat into the thickness target's foam
-    channel, bubbles into it more faintly, so the surface pass draws them as a layer that moves with the
-    flow.
-12. **Fluid surface** (`fluid/passes.ts`, `composite.slang`): the refractive transparent. Normals come from
+    and taps behind it, or far in front of it, fade out softly rather than at a hard cut.
+12. **Whitewater foam** (`whitewater.slang`): foam particles splat into the thickness target's foam
+    channel, drawn out along the flow the faster it moves, bubbles into it more faintly, so the surface pass
+    draws them as a streaked layer that moves with the current.
+13. **Fluid surface** (`fluid/passes.ts`, `composite.slang`): the refractive transparent. Normals come from
     the smoothed depth, with fine ripples added. Water refracts the pyramid, absorbs by Beer-Lambert over
     its thickness, scatters cyan in the shallows, reflects the sky and rocks (screen-space) by Fresnel,
     glints in the sun and foams where the flow is fast. Slime is a cloudy body that hides more of the scene
     the thicker it is, with bubbles in it, a subsurface glow and two specular lobes. Lava emits by a
     blackbody ramp under a crust of plates whose seams widen where the melt is hotter.
-13. **Spray and embers** (`spray.slang`): slime droplets that left the bulk, and lava embers.
-14. **Whitewater spray** (`whitewater.slang`): spray droplets as soft lit sprites over the frame.
-15. **Fog** (`gfx/fog.ts`): height fog with sun in-scattering, over the scenery and the fluid.
-16. **Pick**: reads depth under the pointer for next frame's tools.
-17. **Post** (`gfx/post/`), in order: distortion (heat haze, underwater), god rays, bloom (prefilter, a
+14. **Spray and embers** (`spray.slang`): slime droplets that left the bulk, and lava embers.
+15. **Whitewater spray** (`whitewater.slang`): spray droplets as soft lit sprites, streaked along their
+    flight, over the frame.
+16. **Fog** (`gfx/fog.ts`): height fog with sun in-scattering, over the scenery and the fluid, and aerial
+    perspective: far away, everything fades toward the sky's colour at the horizon, blue sooner than red.
+17. **Pick**: reads depth under the pointer for next frame's tools.
+18. **Temporal anti-aliasing** (`gfx/taa.ts`, `taa.slang`): the projection is jittered on a Halton (2, 3)
+    sequence; each pixel finds where it was last frame from its depth (the scenery's or the fluid's,
+    whichever is nearer), samples the history there with a Catmull-Rom filter, clips it to the
+    neighbourhood's colour box in YCoCg and blends a tenth of the new frame in (a fifth over the fluid).
+19. **Post** (`gfx/post/`), in order: distortion (heat haze, underwater), god rays, bloom (prefilter, a
     down chain, an up chain), lens flare, then **Uber post** (bloom composite, colour grading, vignette and
     tonemapping with ACES, AgX or neutral) and **Final** (film grain, dither, sRGB or HDR encode).
 
@@ -105,21 +132,25 @@ seconds:
 
 | Pass                       | Water   | Slime   | Lava    |
 | -------------------------- | ------- | ------- | ------- |
-| G-buffer (scenery)         | 7.0 ms  | 5.0 ms  | 7.0 ms  |
-| Fluid simulation           | 2.2 ms  | 3.5 ms  | 2.4 ms  |
-| Sun shadows (with contact) | 1.3 ms  | 0.9 ms  | 1.5 ms  |
-| Props                      | 0.06 ms | 0.03 ms | 0.45 ms |
-| Ambient occlusion + blur   | 0.19 ms | 0.22 ms | 0.21 ms |
-| Fluid smoothing            | 0.39 ms | 0.43 ms | 0.23 ms |
-| Whitewater foam + spray    | 0.07 ms | –       | –       |
-| Whole frame                | 14.6 ms | 13.5 ms | 15.0 ms |
+| G-buffer (scenery)         | 7.7 ms  | 5.2 ms  | 7.3 ms  |
+| Fluid simulation           | 2.5 ms  | 2.2 ms  | 2.5 ms  |
+| Sun shadows (with contact) | 1.7 ms  | 0.6 ms  | 1.5 ms  |
+| Sun shadow map (props)     | 0.22 ms | 0.01 ms | 0.01 ms |
+| Props                      | 0.30 ms | 0.05 ms | 0.45 ms |
+| Ambient occlusion + blur   | 0.61 ms | 0.65 ms | 0.62 ms |
+| Fluid smoothing            | 0.51 ms | 0.79 ms | 0.25 ms |
+| Whitewater foam + spray    | 0.08 ms | –       | –       |
+| Temporal anti-aliasing     | 0.07 ms | 0.06 ms | 0.05 ms |
+| Whole frame                | 17.9 ms | 14.0 ms | 16.5 ms |
 
 ### Materials
 
 Textures are procedural, computed in world space where they are shaded (`materials.slang`): broad colour
 variation, sedimentary bands, thin cracks, moss and lichen on faces that look up, a splash zone of weed and
-barnacles on the water's rocks, sand ripples, grains and pebbles on the bed, glowing cracks on the lava's
-ground. The distance field is too coarse to hold relief finer than a few centimetres, so `bumpNormal`
+barnacles on the water's rocks, sand ripples, grains, pebbles and shells on the bed, glowing cracks on the
+lava's ground. Rock and sand are layered rather than switched: rock shows on steep ground, sand settles on
+low ledges, and where they meet the rock's own relief decides, so the edge follows its bumps. The rocks'
+shape itself carries creases, strata and weathered ledges in the distance field. The distance field is too coarse to hold relief finer than a few centimetres, so `bumpNormal`
 perturbs the shading normal with five octaves of gradient noise, fading each octave out once a pixel covers
 its wavelength, which keeps close-ups sharp without shimmering in the distance.
 
@@ -135,14 +166,18 @@ window's HDR target. On SDR, the tonemapper maps the same frame to display white
 ### Differences from HDRP
 
 - The scenery is ray-marched from a distance field, not rasterised meshes, so the G-buffer is one fullscreen
-  pass and shadows are marched instead of shadow maps. Props are meshes drawn after it; they cast shadows
-  only through contact shadows, so a palm's shadow is lost where it falls off screen.
-- No temporal anti-aliasing, motion vectors or reprojection; the fluid moves too much between frames for a
-  small sample to reproject cleanly.
-- The ambient probe is one global SH probe, not a probe volume; there are no reflection probes, so rough
-  reflections come from the sky and the colour pyramid.
+  pass and the scenery's shadows are marched; only the props have a shadow map, and one map, not cascades,
+  since the scene fits in 22 m.
+- TAA reprojects from depth, without per-object motion vectors: swaying leaves and the fluid lean on the
+  colour clipping instead.
+- No screen-space global illumination: indirect light is the SH sky probe through the bent normal plus a
+  rough bounce from the sunlit ground.
+- No screen-space reflections on the opaque scenery; the fluid reflects the colour pyramid, everything else
+  reflects the sky. The ambient probe is one global SH probe, not a probe volume, and there are no
+  reflection probes.
 - Exposure is fixed per scene (EV100 in the Volume) rather than automatic.
-- Fog is analytic height fog, not a froxel volume.
+- Fog is analytic height fog with aerial perspective, not a froxel volume, so there are no volumetric
+  shafts beyond the god-rays post effect.
 - Post is folded the way HDRP folds it: the per-pixel effects meet in one uber pass.
 
 ## The bake

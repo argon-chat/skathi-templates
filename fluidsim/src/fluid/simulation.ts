@@ -234,6 +234,12 @@ export class Simulation {
         emitterVel: [...ev.map((v) => speedCells(v, this.cell, unit)), emitter?.temperature ?? 0],
         counts: [emit, (this.#frame * 16 + s) >>> 0, STYLE[style], fromTool ? 1 : 0],
         whitewater: [style === "water" ? WHITEWATER_RATE : 0, SOLVER_DT * substeps, WHITEWATER_LIFE / unit, WHITEWATER],
+        contact: [
+          material.adhesion * Math.abs(gravityCells(controls.gravity, this.cell, unit)) * SOLVER_DT,
+          material.stressLimit,
+          0,
+          0,
+        ],
       });
       this.device.queue.writeBuffer(
         this.#params,

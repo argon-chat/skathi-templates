@@ -130,7 +130,7 @@ public SurfaceSample surface(SceneLook look, SceneShape shape, uint material, fl
     if (rockWeight < 1.0)
     {
         float ripples = sin(dot(p.xz, float2(5.3, 2.1)) + fine * 3.0) * 0.5 + 0.5;
-        float grains = hash(floor(p.xz * 90.0));
+        float grains = Perlin.at(p.xz * 70.0) * 0.5 + 0.5;
         float3 base = look.bed.rgb * (0.86 + 0.08 * ripples + 0.12 * fine + 0.08 * grains);
         // A few pebbles and shells, gathered in drifts: each its own shade, close to the sand's.
         Cell3 c = worley(float3(p.xz * 11.0, 0.0));
