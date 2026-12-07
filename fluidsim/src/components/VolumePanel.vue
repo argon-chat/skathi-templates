@@ -10,8 +10,15 @@ const open = ref<Set<string>>(new Set(["exposure", "bloom", "tonemapping"]));
 
 const COLOR_RANGE: Record<string, [number, number]> = { lift: [-0.3, 0.3], gamma: [0.5, 1.5], gain: [0.5, 1.5] };
 
-function block(id: keyof Volume): Record<string, unknown> {
-  return props.volume[id] as unknown as Record<string, unknown>;
+/** Whether a component is on; null for one that cannot be turned off. */
+function enabled(id: keyof Volume): boolean | null {
+  const c = props.volume[id];
+  return hasEnabled(c) ? c.enabled : null;
+}
+
+function flip(id: keyof Volume) {
+  const c = props.volume[id];
+  if (hasEnabled(c)) c.enabled = !c.enabled;
 }
 
 function fieldOf(p: ParamSchema): ParamSchema {
@@ -40,14 +47,14 @@ function toggle(id: string) {
         class="switch-button"
         role="switch"
         :aria-label="`${c.label} on`"
-        :aria-checked="block(c.id).enabled === true"
-        @click="block(c.id).enabled = block(c.id).enabled !== true"
+        :aria-checked="enabled(c.id) === true"
+        @click="flip(c.id)"
       >
-        <i class="switch" :class="{ on: block(c.id).enabled === true }" />
+        <i class="switch" :class="{ on: enabled(c.id) === true }" />
       </button>
     </div>
-    <div v-if="open.has(c.id)" class="fields" :class="{ off: block(c.id).enabled === false }">
-      <Field v-for="p in c.params" :key="p.key" :target="block(c.id)" :field="fieldOf(p)" />
+    <div v-if="open.has(c.id)" class="fields" :class="{ off: enabled(c.id) === false }">
+      <Field v-for="p in c.params" :key="p.key" :target="volume[c.id]" :field="fieldOf(p)" />
     </div>
   </section>
 </template>

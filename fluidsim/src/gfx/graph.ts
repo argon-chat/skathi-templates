@@ -212,7 +212,7 @@ export class RenderGraph {
       for (const n of new Set([...pass.reads, ...pass.writes])) {
         if (last.get(n) !== i) continue;
         const t = this.#live.get(n);
-        if (t && !this.#textures.get(n)!.imported) this.pool.release(t);
+        if (t && !this.#textures.get(n)?.imported) this.pool.release(t);
       }
     });
     this.pool.endFrame();

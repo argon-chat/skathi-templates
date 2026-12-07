@@ -102,12 +102,6 @@ const look = computed<ParamSchema[]>(() => {
     : [...common, n("subsurface", "Subsurface glow", 0, 3), n("clearcoat", "Clear coat", 0, 2)];
 });
 
-const lookTarget = computed(() => props.spec.look as unknown as Record<string, unknown>);
-const materialTarget = computed(() => props.spec.material as unknown as Record<string, unknown>);
-const controlsTarget = computed(() => props.controls as unknown as Record<string, unknown>);
-const viewTarget = computed(() => props.view as unknown as Record<string, unknown>);
-const surfaceTarget = computed(() => props.view.surface as unknown as Record<string, unknown>);
-
 const viewFields: ParamSchema[] = [
   n("refraction", "Refraction", 0, 2),
   n("reflections", "Scene reflections", 0, 1),
@@ -161,12 +155,12 @@ const TABS: { id: SettingsTab; label: string }[] = [
         </button>
       </div>
       <p class="heading">Solver</p>
-      <Field v-for="f in solver" :key="f.key" :target="controlsTarget" :field="f" />
+      <Field v-for="f in solver" :key="f.key" :target="controls" :field="f" />
       <p class="heading">Material</p>
-      <Field v-for="f in material" :key="f.key" :target="materialTarget" :field="f" />
+      <Field v-for="f in material" :key="f.key" :target="spec.material" :field="f" />
       <p class="heading">Tools</p>
-      <Field v-for="f in tool" :key="f.key" :target="controlsTarget" :field="f" />
-      <Field v-for="f in sources" :key="f.key" :target="controlsTarget" :field="f" />
+      <Field v-for="f in tool" :key="f.key" :target="controls" :field="f" />
+      <Field v-for="f in sources" :key="f.key" :target="controls" :field="f" />
       <p class="heading">Bake cache</p>
       <div class="bake-row">
         <button class="text-button small" :disabled="loading" @click="emit('rebake')">Rebake scene</button>
@@ -177,11 +171,11 @@ const TABS: { id: SettingsTab; label: string }[] = [
     </template>
     <template v-else-if="tab === 'surface'">
       <p class="heading">Material</p>
-      <Field v-for="f in look" :key="f.key" :target="lookTarget" :field="f" />
+      <Field v-for="f in look" :key="f.key" :target="spec.look" :field="f" />
       <p class="heading">View</p>
-      <Field v-for="f in viewFields" :key="f.key" :target="viewTarget" :field="f" />
+      <Field v-for="f in viewFields" :key="f.key" :target="view" :field="f" />
       <p class="heading">Screen-space surface</p>
-      <Field v-for="f in ssfrFields" :key="f.key" :target="surfaceTarget" :field="f" />
+      <Field v-for="f in ssfrFields" :key="f.key" :target="view.surface" :field="f" />
     </template>
     <VolumePanel v-else :volume="volume" />
   </div>

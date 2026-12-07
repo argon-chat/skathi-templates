@@ -12,12 +12,12 @@ export interface DisplayInfo {
 }
 
 function numberField(e: Event, key: string, fallback: number): number {
-  const v = (e as unknown as Record<string, unknown>)[key];
+  const v: unknown = Reflect.get(e, key);
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
 }
 
 function booleanField(e: Event, key: string): boolean {
-  return (e as unknown as Record<string, unknown>)[key] === true;
+  return Reflect.get(e, key) === true;
 }
 
 /**

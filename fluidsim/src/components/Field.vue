@@ -4,16 +4,16 @@ import type { ParamSchema } from "../gfx/volume";
 import { formatNumber } from "../format";
 import Slider from "./Slider.vue";
 
-const props = defineProps<{ target: Record<string, unknown>; field: ParamSchema }>();
+const props = defineProps<{ target: object; field: ParamSchema }>();
 const emit = defineEmits<{ change: [] }>();
 
-const value = computed(() => props.target[props.field.key]);
+const value = computed((): unknown => Reflect.get(props.target, props.field.key));
 const number = computed(() => (typeof value.value === "number" ? value.value : 0));
 const color = computed(() => (Array.isArray(value.value) ? (value.value as number[]) : [0, 0, 0]));
 const CHANNELS = ["R", "G", "B"] as const;
 
 function set(v: unknown) {
-  props.target[props.field.key] = v;
+  Reflect.set(props.target, props.field.key, v);
   emit("change");
 }
 
