@@ -1,0 +1,396 @@
+// The frame, as an ordered list of graph passes (see README.md for the walk-through):
+//
+//   Fluid simulation → Ambient probe → G-buffer → Sun shadows → Deferred lighting → Sky → Colour pyramid →
+//   Fluid depth → Fluid thickness → Fluid smoothing → Fluid surface → Spray and embers → Fog → Pick →
+//   post stack (or the frame debugger's view) → canvas.
+
+import { GpuTimer, type GpuTimes } from "skathi:gpu";
+import { OrbitCamera } from "./gfx/camera";
+import { DebugView } from "./gfx/debug-view";
+import { FogPass } from "./gfx/fog";
+import { FrameConstants, screenOf } from "./gfx/frame";
+import { RenderGraph, type Visual } from "./gfx/graph";
+import { HdrOutput } from "./gfx/hdr";
+import { FramePacer } from "./gfx/pacer";
+import type { Vec3 } from "./gfx/math";
+import { PostStack } from "./gfx/post/stack";
+import { ColorPyramid } from "./gfx/pyramid";
+import { AmbientProbe, SkyPass } from "./gfx/sky";
+import { ScreenSpaceFluid, type SurfaceSettings } from "./gfx/ssfr";
+import { uploadVolume } from "./gfx/textures";
+import { defaultVolume, withOverrides, type Volume } from "./gfx/volume";
+import { FluidSurfacePass, PickPass, SprayPass } from "./fluid/passes";
+import { Simulation, type SimControls } from "./fluid/simulation";
+import { gridSize, QUALITY, type Quality } from "./fluid/units";
+import { SceneBaker } from "./scene/baker";
+import type { BakeProgress } from "./scene/bake-protocol";
+import { GBufferPass, LightingPass, ShadowPass } from "./scene/passes";
+import { SCENES } from "./scene/scenes";
+import { MAX_OBSTACLES, shapeFields, STYLE, type SceneId, type SceneSpec } from "./scene/spec";
+import { SceneWorld } from "./scene/world";
+
+/** Particle capacity per quality: room for the starting fill and what emitters and the pour tool add. */
+export const CAPACITY: Record<Quality, number> = { low: 64_000, medium: 120_000, high: 200_000, ultra: 320_000 };
+const SDF_SIZE: Vec3 = [128, 64, 112];
+const MARGIN = 2;
+
+export interface ViewSettings {
+  /** Canvas pixels per device pixel. */
+  renderScale: number;
+  surface: Omit<SurfaceSettings, "fovY">;
+  refraction: number;
+  reflections: number;
+  /** A graph texture to show instead of the final image, "" for the final image. */
+  debugTarget: string;
+  debugMip: number;
+  hdr: boolean;
+}
+
+export interface DebugTarget {
+  name: string;
+  visual: Visual;
+  mips: number;
+}
+
+export interface FrameStats {
+  cpuMs: number;
+  gpu: GpuTimes | null;
+  particles: number;
+  capacity: number;
+}
+
+interface LoadedScene {
+  spec: SceneSpec;
+  world: SceneWorld;
+  sim: Simulation;
+  quality: Quality;
+}
+
+export class Renderer {
+  readonly camera = new OrbitCamera();
+  readonly hdr = new HdrOutput();
+  readonly timer: GpuTimer;
+  volume: Volume = defaultVolume();
+  scene: LoadedScene | null = null;
+  debugTargets: DebugTarget[] = [];
+  stats: FrameStats = { cpuMs: 0, gpu: null, particles: 0, capacity: 0 };
+  /** How the last scene load went: its time, what came from the bake cache, and the cache's size. */
+  lastLoad: {
+    scene: SceneId;
+    ms: number;
+    cached: { sdf: boolean; seeds: boolean };
+    cacheBytes: number;
+    cacheDir: string;
+  } | null = null;
+  /** Pointer in canvas pixels, and whether it is over the view. */
+  readonly pointer = { x: 0, y: 0, lastX: 0, lastY: 0, over: false };
+  /** Canvas pixels per CSS pixel. */
+  pixelScale = 1;
+
+  readonly #graph: RenderGraph;
+  readonly #frame: FrameConstants;
+  readonly #ambient: AmbientProbe;
+  readonly #gbuffer: GBufferPass;
+  readonly #shadows: ShadowPass;
+  readonly #lighting: LightingPass;
+  readonly #sky: SkyPass;
+  readonly #pyramid: ColorPyramid;
+  readonly #ssfr: ScreenSpaceFluid;
+  readonly #surface: FluidSurfacePass;
+  readonly #spray: SprayPass;
+  readonly #fog: FogPass;
+  readonly #pick: PickPass;
+  readonly #post: PostStack;
+  readonly #debug: DebugView;
+  readonly #baker = new SceneBaker();
+  #frameIndex = 0;
+  readonly #pacer = new FramePacer(2);
+  #started = performance.now();
+  #loading = 0;
+
+  private constructor(
+    readonly device: GPUDevice,
+    private readonly canvas: HTMLCanvasElement,
+    private readonly context: GPUCanvasContext,
+    readonly format: GPUTextureFormat,
+  ) {
+    this.timer = new GpuTimer(device, { passes: 96 });
+    this.#graph = new RenderGraph(device);
+    this.#frame = new FrameConstants(device);
+    this.#ambient = new AmbientProbe(device, this.#frame);
+    this.#gbuffer = new GBufferPass(device, this.#frame);
+    this.#shadows = new ShadowPass(device, this.#frame);
+    this.#lighting = new LightingPass(device, this.#frame);
+    this.#sky = new SkyPass(device, this.#frame);
+    this.#pyramid = new ColorPyramid(device);
+    this.#ssfr = new ScreenSpaceFluid(device, this.#frame);
+    this.#surface = new FluidSurfacePass(device, this.#frame);
+    this.#spray = new SprayPass(device, this.#frame);
+    this.#fog = new FogPass(device, this.#frame);
+    this.#pick = new PickPass(device, this.#frame);
+    this.#post = new PostStack(device, this.#frame);
+    this.#debug = new DebugView(device);
+  }
+
+  static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+    if (!adapter) throw new Error("No GPU adapter");
+    const device = await adapter.requestDevice({
+      requiredFeatures: adapter.features.has("timestamp-query") ? ["timestamp-query"] : [],
+      requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize },
+    });
+    const context = canvas.getContext("webgpu");
+    if (!context) throw new Error("No WebGPU context");
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    context.configure({ device, format, alphaMode: "opaque" });
+    return new Renderer(device, canvas, context, format);
+  }
+
+  /** Sizes the canvas to `width` x `height` CSS pixels at `scale` canvas pixels each. */
+  resize(width: number, height: number, scale: number) {
+    const w = Math.max(16, Math.round(width * scale));
+    const h = Math.max(16, Math.round(height * scale));
+    this.pixelScale = w / Math.max(1, width);
+    if (w === this.canvas.width && h === this.canvas.height) return;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.context.configure({ device: this.device, format: this.format, alphaMode: "opaque" });
+  }
+
+  /** Loads a scene: the worker bakes its distance volume and starting particles while the old one keeps running. */
+  async load(
+    id: SceneId,
+    quality: Quality,
+    options: { keepCamera?: boolean; rebake?: boolean; progress?: (p: BakeProgress) => void } = {},
+  ): Promise<SceneSpec> {
+    const ticket = ++this.#loading;
+    const started = performance.now();
+    const spec = structuredClone(SCENES[id]);
+    const cell = QUALITY[quality];
+    const grid = gridSize(spec.domainSize, cell);
+    const capacity = CAPACITY[quality];
+    const result = await this.#baker.bake(
+      {
+        scene: id,
+        force: options.rebake === true,
+        shape: shapeFields(spec.shape, STYLE[id], []),
+        size: SDF_SIZE,
+        fill: {
+          boxes: spec.fill,
+          domainMin: spec.domainMin,
+          cell,
+          grid,
+          margin: MARGIN,
+          density: spec.material.restDensity,
+          capacity,
+          temperature: spec.fillTemperature,
+        },
+      },
+      options.progress,
+    );
+    if (ticket !== this.#loading) return spec;
+    const sdf = uploadVolume(this.device, result.size, result.sdf, `${id} distance volume`);
+    const sim = new Simulation(this.device, cell, spec.domainMin, grid, capacity, this.#pick.buffer);
+    const world = new SceneWorld(this.device, spec, sdf, sim.columns, cell, grid);
+    sim.attach(world);
+    sim.reset(result.seeds, result.count);
+    const old = this.scene;
+    this.scene = { spec, world, sim, quality };
+    this.volume = withOverrides(defaultVolume(), spec.volume);
+    if (!options.keepCamera) this.camera.glideTo(spec.camera);
+    this.#ambient.invalidate();
+    old?.sim.destroy();
+    old?.world.destroy();
+    this.lastLoad = {
+      scene: id,
+      ms: performance.now() - started,
+      cached: result.cached,
+      cacheBytes: result.cacheBytes,
+      cacheDir: result.cacheDir,
+    };
+    return spec;
+  }
+
+  /** Empties the bake cache; answers the bytes freed. */
+  clearCache(): Promise<number> {
+    return this.#baker.clearCache();
+  }
+
+  /** Starts the current scene over from its baked particles. */
+
+  /** Drops an obstacle where the pointer is; resolves false when the pointer is over nothing. */
+  async placeObstacle(radius: number): Promise<boolean> {
+    const s = this.scene;
+    if (!s || s.world.obstacles.length >= MAX_OBSTACLES) return false;
+    const hit = await this.#pick.hit(this.device);
+    if (!hit || this.scene !== s) return false;
+    s.world.obstacles.push({ centre: [hit[0], hit[1] + radius * 0.6, hit[2]], radius });
+    s.world.writeShape();
+    return true;
+  }
+
+  clearObstacles() {
+    const s = this.scene;
+    if (!s) return;
+    s.world.obstacles.length = 0;
+    s.world.writeShape();
+  }
+
+  /** Whether the GPU is still on the frames before the last: the animation frame is then skipped (see FramePacer). */
+  get busy(): boolean {
+    return !this.#pacer.ready;
+  }
+
+  /** What the template itself keeps on the GPU, for the memory check: flat once the frame's shape settles. */
+  resources() {
+    return { poolLive: this.#graph.pool.live, poolMade: this.#graph.pool.made, inFlight: this.#pacer.inFlight };
+  }
+
+  /** Records and submits one frame. */
+  render(controls: SimControls, view: ViewSettings, dt: number) {
+    const s = this.scene;
+    const cpuStart = performance.now();
+    const texture = this.context.getCurrentTexture();
+    const width = texture.width;
+    const height = texture.height;
+    this.camera.update(dt);
+    const camera = this.camera.matrices(width / height);
+    const volume = this.volume;
+    const skyChanged = this.#frame.update({
+      camera,
+      width,
+      height,
+      time: (performance.now() - this.#started) / 1000,
+      frameIndex: this.#frameIndex,
+      volume,
+    });
+    if (skyChanged) this.#ambient.invalidate();
+
+    const g = this.#graph;
+    g.begin(width, height);
+    g.importTexture("Canvas", texture);
+    if (!s) {
+      this.#clear(texture);
+      return;
+    }
+    const { sim, world, spec } = s;
+    world.updateLook(sim.cell, sim.grid);
+
+    sim.add(g, spec.material, spec.id, controls, { emitter: spec.emitter, waves: spec.waves });
+    this.#ambient.add(g);
+
+    const names = {
+      albedo: "GBuffer albedo",
+      normals: "GBuffer normals",
+      emission: "GBuffer emission",
+      depth: "Scene depth",
+    };
+    this.#gbuffer.add(g, world, names);
+    this.#shadows.add(g, world, { depth: names.depth, normals: names.normals, target: "Sun shadows" });
+    this.#lighting.add(g, world, { ...names, shadow: "Sun shadows", target: "Lighting" });
+    this.#sky.add(g, { depth: names.depth, target: "Lighting" });
+
+    g.createTexture("Colour pyramid", {
+      format: "rgba16float",
+      mips: "full",
+      usage: GPUTextureUsage.COPY_DST,
+      visual: "hdr",
+    });
+    this.#pyramid.add(g, { source: "Lighting", target: "Colour pyramid" });
+
+    const splats = { buffer: sim.splats, count: sim.capacity };
+    this.#ssfr.add(g, { sceneDepth: names.depth, depth: "Fluid depth", thickness: "Fluid thickness" }, splats, {
+      ...view.surface,
+      fovY: this.camera.fovY,
+    });
+    this.#surface.add(
+      g,
+      world,
+      {
+        depth: "Fluid depth",
+        thickness: "Fluid thickness",
+        pyramid: "Colour pyramid",
+        sceneDepth: names.depth,
+        target: "Lighting",
+        medium: this.#pick.buffer,
+      },
+      { refraction: view.refraction, reflections: view.reflections },
+    );
+    this.#spray.add(g, world, this.#ssfr, splats, { sceneDepth: names.depth, target: "Lighting" });
+    if (volume.fog.enabled) this.#fog.add(g, { depth: names.depth, overlay: "Fluid depth", target: "Lighting" });
+    this.#pick.add(g, world, { sceneDepth: names.depth, fluidDepth: "Fluid depth" }, this.pointer);
+
+    const debugging = view.debugTarget !== "" && this.debugTargets.some((t) => t.name === view.debugTarget);
+    const hdr = { on: this.hdr.active && view.hdr, peak: this.hdr.peak };
+    const output = debugging ? g.createTexture("Post output", { format: this.format, visual: "color" }) : "Canvas";
+    this.#post.add(
+      g,
+      {
+        color: "Lighting",
+        depth: names.depth,
+        output,
+        present: !debugging,
+        medium: this.#pick.buffer,
+        sun: screenOf(camera, this.#frame.sunDir),
+        hazeBase: spec.hazeBase,
+        hdr,
+        frameIndex: this.#frameIndex,
+      },
+      volume,
+    );
+    if (debugging) {
+      this.#debug.add(
+        g,
+        { source: view.debugTarget, mip: view.debugMip, target: "Canvas" },
+        { exposure: 1, near: camera.near, far: 60 },
+      );
+    }
+
+    g.compile();
+    if (!debugging) {
+      this.debugTargets = g.debuggable().map((t) => ({ name: t.name, visual: t.desc.visual ?? "color", mips: t.mips }));
+    }
+    const encoder = this.device.createCommandEncoder({ label: "frame" });
+    g.execute(encoder, this.timer);
+    this.timer.resolve(encoder);
+    this.device.queue.submit([encoder.finish()]);
+    this.#pacer.submitted(this.device.queue);
+    void this.timer.collect();
+    if (this.#frameIndex % 15 === 0) sim.poll();
+    this.pointer.lastX = this.pointer.x;
+    this.pointer.lastY = this.pointer.y;
+    this.#frameIndex++;
+    this.stats = {
+      cpuMs: performance.now() - cpuStart,
+      gpu: this.timer.last,
+      particles: sim.alive,
+      capacity: sim.capacity,
+    };
+  }
+
+  /** The order the last frame ran its passes in, with the culled ones marked. */
+  get passes() {
+    return this.#graph.passes;
+  }
+
+  #clear(texture: GPUTexture) {
+    const encoder = this.device.createCommandEncoder({ label: "loading" });
+    encoder
+      .beginRenderPass({
+        colorAttachments: [
+          { view: texture.createView(), loadOp: "clear", storeOp: "store", clearValue: [0.02, 0.025, 0.03, 1] },
+        ],
+      })
+      .end();
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  destroy() {
+    this.#baker.terminate();
+    this.scene?.sim.destroy();
+    this.scene?.world.destroy();
+    this.#graph.destroy();
+    this.timer.destroy();
+    this.#frame.destroy();
+  }
+}
