@@ -1,6 +1,7 @@
 import type { OrbitPose } from "../gfx/camera";
 import type { Vec3 } from "../gfx/math";
 import type { Rgb, VolumeOverrides } from "../gfx/volume";
+import type { PropCluster } from "./props";
 
 export const SCENE_IDS = ["water", "slime", "lava"] as const;
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -130,6 +131,10 @@ export interface SceneSpec {
   look: Look;
   emitter: Emitter | null;
   waves: Waves | null;
+  /** Metres inside the +x end of the domain past which the fluid flows away; 0 keeps it all. */
+  outflow: number;
+  /** Palms, rocks and the like scattered around the scene. */
+  props: PropCluster[];
   volume: VolumeOverrides;
   camera: OrbitPose;
   /** Height that heat haze rises from. */

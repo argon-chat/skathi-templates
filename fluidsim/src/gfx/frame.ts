@@ -81,7 +81,7 @@ export class FrameConstants {
         exposure: [this.preExposure, volume.exposure.ev100, input.frameIndex, camera.near],
         sunDir: [...this.sunDir, camera.far],
         sunLight: [...sun, ((sky.sunDisk / 2) * Math.PI) / 180],
-        sky: [sky.turbidity, sky.skyIntensity, 0.06, 0],
+        sky: [sky.turbidity, sky.skyIntensity, 0.06, sky.clouds],
         ground: [...sky.groundAlbedo, 0],
         fog: [fog.density, fog.heightFalloff, fog.baseHeight, fog.anisotropy],
         fogAlbedo: [...fog.albedo, fog.enabled ? 1 : 0],

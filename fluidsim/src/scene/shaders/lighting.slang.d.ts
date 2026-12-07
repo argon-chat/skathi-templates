@@ -12,7 +12,7 @@ declare const shader: ShaderDescriptor<
     readonly "SceneShape": Struct<{ "boundsMin": WgslType; "boundsMax": WgslType; "bed": WgslType; "basin": WgslType; "shelf": WgslType; "far": WgslType; "rocks": WgslType; "rockShape": WgslType; "obstacles": WgslType; "counts": WgslType }, "SceneShape">;
   },
   {
-    readonly "deferredLighting": "depth" | "albedo" | "normals" | "emission" | "shadow";
+    readonly "deferredLighting": "depth" | "albedo" | "normals" | "emission" | "shadow" | "occlusion";
     readonly "frame": "view" | "ambient";
     readonly "world": "shape" | "look" | "sdf" | "linear" | "columns";
   },

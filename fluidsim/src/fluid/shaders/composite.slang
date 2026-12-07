@@ -5,13 +5,13 @@
 //
 //   water: refraction, Beer-Lambert absorption with in-scattering (shallow cyan, deep blue), Fresnel
 //          reflection of the sky and the rocks, a sharp sun glint, foam where the flow is fast.
-//   slime: thick absorption and scattering with a subsurface glow, two specular lobes for the gloss.
+//   slime: a cloudy body that hides more of the scene the thicker it is, a subsurface glow, bubbles held
+//          in it, a lit rim and two specular lobes for the gloss.
 //   lava:  emission from temperature, a cooling crust with glowing seams, opaque.
 
 import sk.gpu;
 import sk.gpu.fullscreen;
 import sk.noise;
-import sk.color;
 import "../../gfx/shaders/frame.slang";
 import "../../gfx/shaders/sky.slang";
 import "../../scene/shaders/world.slang";
@@ -138,13 +138,6 @@ float3 reflection(Frame f, float3 p, float3 r)
     return sky;
 }
 
-float3 blackbody(float temperature)
-{
-    float t = saturate(temperature);
-    float3 srgb = kelvinToSrgb(700.0 + 1500.0 * t);
-    return pow(srgb, float3(2.2)) * pow(t, 3.0);
-}
-
 [SkShader("fragment")]
 float4 shadeSurface(FullscreenVarying v) : SV_Target
 {
@@ -175,19 +168,31 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
     float thick = max(th.x, 1e-4);
     float foamAmount = th.y / thick;
     float temperature = th.z / thick;
-    float coverage = saturate(th.x / 0.015);
+    float coverage = smoothstep(0.0, 0.05, th.x);
+
+    float time = f.eye.w;
+    uint style = look.grid.w;
+    float fluidDist = length(p - f.eye.xyz);
+    if (style != 2u)
+    {
+        // Ripples finer than the particles: wind on water, a faint wobble on slime. They fade out where a
+        // pixel covers them and under foam.
+        float4 a = Perlin.derivatives(float3(p.x * 3.1, time * 0.7, p.z * 3.1));
+        float4 b = Perlin.derivatives(float3(p.x * 7.7 + 4.0, time * 1.3, p.z * 7.7 - 2.0));
+        float strength = (style == 0u ? 1.0 : 0.25) * saturate(1.4 - fluidDist / 18.0) * (1.0 - saturate(foamAmount * 2.0));
+        float3 g = float3(a.y + b.y * 0.45, 0.0, a.w + b.w * 0.45) * 0.09 * strength;
+        g -= n * dot(g, n);
+        n = normalize(n - g);
+    }
 
     float3 l = f.sunDir.xyz;
     float3 sunLux = sunIlluminance(f);
     float shadow = sunVisibility(p + n * 0.02, l);
     float3 skyLux = ambientIrradiance(frame.ambient, n);
     float nv = saturate(dot(n, toEye));
-    uint style = look.grid.w;
-    float time = f.eye.w;
     float mips = surface.options.x;
 
     float sceneDist = sceneDistanceAt(f, v.uv);
-    float fluidDist = length(p - f.eye.xyz);
     float column = max(sceneDist - fluidDist, 0.0);
     bool underwater = surface.medium[0].x > 0.5;
 
@@ -198,14 +203,21 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
         float2 q = p.xz * look.lava.z;
         float crustNoise = fbm<Perlin>(float3(p * look.lava.z * 0.8 + float3(0.0, time * 0.03, 0.0)), 4.0) * 0.5 + 0.5;
         float crust = smoothstep(0.25, 0.75, (1.0 - hot) * 1.25 + (crustNoise - 0.5) * 0.9);
-        float seams = 1.0 - smoothstep(0.0, 0.07, worleyEdge(q * 1.3 + crustNoise));
-        float glowMask = (1.0 - crust) + seams * crust * hot * 1.4;
-        float3 emission = blackbody(lerp(hot, 0.85, 0.15)) * look.lava.x * glowMask;
+        // Plates of every size: big ones split by wide seams where the melt is hotter, small cracks within.
+        float width = 0.025 + 0.1 * hot;
+        float plates = 1.0 - smoothstep(0.0, width, worleyEdge(q * 1.1 + crustNoise * 1.4));
+        float cracks = 1.0 - smoothstep(0.0, width * 0.45, worleyEdge(q * 3.3 + crustNoise * 2.0 + 7.0));
+        float seams = saturate(plates + cracks * smoothstep(0.35, 0.65, crustNoise) * 0.6);
+        // The crust's seams show the hotter melt beneath; the open flow shows its own temperature.
+        // Open melt is never one flat colour: cooler skin drifts over it in streaks.
+        float churn = fbm<Perlin>(p * 2.6 + float3(0.0, time * 0.35, 0.0), 3.0) * 0.5 + 0.5;
+        float melt = saturate(min(hot, 1.0) - 0.4 * churn * churn - 0.05);
+        float3 emission = lavaRadiance(look, melt) * (1.0 - crust) + lavaRadiance(look, saturate(melt + 0.1)) * seams * crust;
         float3 crustAlbedo = float3(0.05, 0.045, 0.042) * (0.7 + crustNoise * 0.6);
         float rough = lerp(0.3, 0.75, crust);
         float3 lit = crustAlbedo / PI * (sunLux * saturate(dot(n, l)) * shadow + skyLux)
             + sunLux * ggx(n, toEye, l, rough) * fresnel(dot(n, toEye), 0.04) * shadow
-            + reflection(f, p, reflect(-toEye, n)) / f.exposure.x * fresnel(nv, 0.04) * (1.0 - crust) * 0.6;
+            + reflection(f, p, reflect(-toEye, n)) / f.exposure.x * fresnel(nv, 0.04) * (1.0 - crust) * 0.12;
         colour = lit * f.exposure.x + emission * f.exposure.x;
         return float4(colour * coverage, coverage);
     }
@@ -244,13 +256,24 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
 
     if (style == 1u)
     {
+        // Slime is cloudy: light scatters inside it, so the deeper the body the more of what is behind
+        // gives way to its own lit colour. Bubbles hang in it and catch the light at their rims.
         float wrap = saturate((dot(n, l) + 0.6) / 1.6);
         float back = pow(saturate(dot(toEye, -l)), 3.0);
-        float3 sss = look.scatter.rgb * (sunLux * (wrap * shadow + back * 0.8) + skyLux) / PI
-            * exp(-sigma * thick * 0.25) * look.foam.z;
+        float3 body = look.scatter.rgb * (sunLux * (wrap * shadow + back * 0.8) + skyLux) / PI * look.foam.z;
+        float cloud = 1.0 - exp(-thick * look.scatter.w * 9.0);
+        Cell3 c = worley(p * 11.0 + float3(0.0, -time * 0.25, 0.0));
+        float size = 0.08 + 0.25 * pow(float(c.id & 255u) / 255.0, 2.0);
+        float inside = step(0.85, float((c.id >> 8u) & 255u) / 255.0) * smoothstep(0.04, 0.15, thick);
+        float rim = smoothstep(size, size - 0.025, c.f1) * smoothstep(size - 0.08, size - 0.025, c.f1);
+        float glint = smoothstep(size * 0.35, size * 0.1, c.f1);
+        float3 bubbles = (sunLux * 0.3 * shadow + skyLux) / PI * (rim * 0.35 + glint * 1.2) * inside;
+        cloud *= 1.0 - smoothstep(size, size * 0.6, c.f1) * inside * 0.5;
+        float edge = pow(1.0 - nv, 3.0);
         float3 coat = sunLux * ggx(n, toEye, l, 0.06) * look.gloss.w * shadow
             + sunLux * ggx(n, toEye, l, 0.28) * look.gloss.rgb * 0.5 * shadow;
-        colour = through * (1.0 - fr) + refl * fr * 1.2 + (coat + sss) * f.exposure.x;
+        float3 inner = lerp(through, body * f.exposure.x, cloud * 0.85);
+        colour = inner * (1.0 - fr) + refl * fr * 1.2 + (coat + bubbles + look.scatter.rgb * skyLux / PI * edge * 0.6) * f.exposure.x;
         return float4(colour * coverage, coverage);
     }
 

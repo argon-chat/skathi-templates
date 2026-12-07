@@ -41,10 +41,8 @@ export class ScreenSpaceFluid {
   readonly #filter: PassOf<typeof filterShader>;
   readonly params = depthShader.structs.SplatParams.writer();
   readonly #halfParams = depthShader.structs.SplatParams.writer();
-  readonly #filterData = [
-    filterShader.structs.NarrowRangeFilter.writer(),
-    filterShader.structs.NarrowRangeFilter.writer(),
-  ];
+  /** Horizontal and vertical, each without and with the plane fit. */
+  readonly #filterData = [0, 1, 2, 3].map(() => filterShader.structs.NarrowRangeFilter.writer());
   readonly #groups = new BindGroupCache();
 
   constructor(
@@ -103,14 +101,17 @@ export class ScreenSpaceFluid {
     this.params.setAll({ size, target: [w, h, 1 / w, 1 / h] }).upload(this.device);
     this.#halfParams.setAll({ size, target: [hw, hh, 1 / hw, 1 / hh] }).upload(this.device);
     const pixelsPerMetre = h / (2 * Math.tan(s.fovY / 2));
-    for (const [i, dir] of [
-      [0, [1, 0]],
-      [1, [0, 1]],
-    ] as const) {
-      this.#filterData
-        [i]!.setAll({ direction: dir, worldRadius: s.smoothing * pixelsPerMetre, maxRadius: 24, range: s.range })
+    this.#filterData.forEach((data, i) => {
+      data
+        .setAll({
+          direction: i % 2 === 0 ? [1, 0] : [0, 1],
+          worldRadius: s.smoothing * pixelsPerMetre,
+          maxRadius: 40,
+          range: s.range,
+          fitPlane: i >= 2 ? 1 : 0,
+        })
         .upload(this.device);
-    }
+    });
     const depthGroups = this.#groups.get([this.#depthShader, splats.buffer], () =>
       this.#depthShader.bindGroup("fluid", { splats: splats.buffer, params: this.params }),
     );
@@ -186,8 +187,9 @@ export class ScreenSpaceFluid {
           for (const axis of [0, 1] as const) {
             const to = axis === 0 ? ctx.view(scratch) : ctx.view(io.depth);
             const source = from;
-            const data = this.#filterData[axis]!;
-            const group = this.#filter.groups.get([source, axis], () =>
+            const variant = axis + (i > 0 ? 2 : 0);
+            const data = this.#filterData[variant]!;
+            const group = this.#filter.groups.get([source, variant], () =>
               this.#filter.shader.bindGroup("narrowRangeFilter", { narrowRangeFilter: data, source }),
             );
             this.#filter.draw(ctx.encoder, [{ view: to, format: "r32float" }], [group], ctx.timing());

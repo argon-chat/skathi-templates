@@ -1,8 +1,12 @@
-// Fluid depth smoothing: one direction of a narrow-range filter (Truong and Yuksel 2018). Reads: linear
-// fluid depth. Writes: the same, smoothed. A Gaussian whose radius follows the particle size on screen,
-// that ignores samples behind the centre by more than `range` (another surface) and pulls samples in
-// front of it back to that range, so silhouettes stay put while the bumps of the spheres melt into
-// one surface. Run horizontally then vertically, twice.
+// Fluid depth smoothing: one direction of a narrow-range filter (Truong and Yuksel 2018), fitted to the
+// local slope. Reads: linear fluid depth. Writes: the same, smoothed. A Gaussian whose radius follows the
+// particle size on screen. Each tap is compared with the plane through the centre along this direction
+// rather than with the centre's depth, so a surface seen at a grazing angle, whose depth changes fast from
+// pixel to pixel, is smoothed as a whole instead of breaking into terraces. Taps behind that plane fade out
+// over `range`, as they belong to another surface; taps in front of it are pulled back to it, so
+// silhouettes stay put while the bumps of the spheres melt into one surface. Run horizontally then
+// vertically, a few times: the first round against the centre's depth, to melt the spheres, the later
+// ones against the plane.
 
 import sk.gpu;
 
@@ -16,22 +20,50 @@ struct NarrowRangeFilter : IFullscreenPass
     float maxRadius;
     /// How far in depth a tap may be from the centre (m).
     float range;
+    /// 1 to compare taps with the plane through the centre along the local slope, 0 with its depth alone.
+    /// Only for input already smoothed once: the slope of raw spheres is noise.
+    float fitPlane;
+
+    float depthAt(int2 q, int2 size)
+    {
+        return source.Load(int3(clamp(q, int2(0), size - 1), 0));
+    }
 
     float4 shade(PassInput input)
     {
         int2 px = int2(input.px);
-        float zc = source.Load(int3(px, 0));
+        int2 size;
+        source.GetDimensions(size.x, size.y);
+        float zc = depthAt(px, size);
         if (zc <= 0.0)
             return float4(0.0);
         float radius = min(worldRadius / zc, maxRadius);
         if (radius < 1.0)
             return float4(zc);
+
+        // The slope along this direction, measured half the filter's width away on each side so the bumps
+        // of single spheres average out. Where the two sides and the centre do not lie on one line, as
+        // at a silhouette, the slope of the side that continues the centre's surface.
+        int2 step = int2(direction);
         float sigma = max(radius * 0.5, 0.5);
-        float sum = zc;
+        float sum = 0.0;
         float total = 1.0;
         int taps = int(ceil(radius));
-        int2 size;
-        source.GetDimensions(size.x, size.y);
+        float slope = 0.0;
+        if (fitPlane > 0.5)
+        {
+            int k = max(1, taps / 2);
+            float zn = depthAt(px - step * k, size);
+            float zp = depthAt(px + step * k, size);
+            float bend = abs(zp + zn - 2.0 * zc);
+            if (zn > 0.0 && zp > 0.0 && bend < range)
+                slope = (zp - zn) / float(2 * k);
+            else if (zp > 0.0 && (zn <= 0.0 || abs(zp - zc) < abs(zc - zn)) && abs(zp - zc) < range * float(k))
+                slope = (zp - zc) / float(k);
+            else if (zn > 0.0 && abs(zc - zn) < range * float(k))
+                slope = (zc - zn) / float(k);
+        }
+
         for (int i = 1; i <= 32; i++)
         {
             if (i > taps)
@@ -40,15 +72,20 @@ struct NarrowRangeFilter : IFullscreenPass
             [ForceUnroll]
             for (int s = -1; s <= 1; s += 2)
             {
-                int2 q = clamp(px + int2(direction * float(i * s)), int2(0), size - 1);
-                float z = source.Load(int3(q, 0));
-                if (z <= 0.0 || z > zc + range)
+                float z = depthAt(px + step * (i * s), size);
+                if (z <= 0.0)
                     continue;
-                z = max(z, zc - range);
-                sum += z * w;
-                total += w;
+                float residual = z - (zc + slope * float(i * s));
+                if (residual > range * 2.5)
+                    continue;
+                // A smooth falloff behind rather than a hard cut: where a wave's crest stands just in front
+                // of the water behind it, a cut that flips from column to column draws vertical streaks.
+                float behind = max(residual, 0.0) / range;
+                float wr = w * exp(-behind * behind);
+                sum += max(residual, -range) * wr;
+                total += wr;
             }
         }
-        return float4(sum / total);
+        return float4(zc + sum / total);
     }
 };

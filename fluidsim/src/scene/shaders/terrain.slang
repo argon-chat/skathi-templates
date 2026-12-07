@@ -54,7 +54,7 @@ public float groundHeight(SceneShape s, float2 xz, float octaves)
     float d = roundedBox2(rel, s.basin.zw, s.far.z);
     float rim = smoothstep(-s.bed.z, s.bed.z * 0.6, d);
     // A cove opens its -x side to the sea: the rim there sinks to the floor.
-    float mouth = s.far.w * smoothstep(0.1, -0.7, rel.x / max(s.basin.z, 0.1));
+    float mouth = s.far.w * smoothstep(0.1, -0.7, rel.x / max(s.basin.z, 0.1)) * smoothstep(0.85, 0.45, abs(rel.y) / max(s.basin.w, 0.1));
     float h = lerp(s.bed.x, lerp(s.bed.y, s.bed.x - 0.4, mouth), rim);
     float shelf = max(xz.x - s.shelf.x, 0.0) * s.shelf.y;
     h += shelf * (1.0 - rim);
@@ -64,7 +64,30 @@ public float groundHeight(SceneShape s, float2 xz, float octaves)
     // Beyond the cove the land falls away to the far plain or sea.
     float out = length(rel / max(s.basin.zw, float2(0.1))) - s.shelf.w;
     h -= smoothstep(0.0, 1.2, out) * s.far.y;
-    return h;
+    return max(h, distantLand(s, xz));
+}
+
+/// Islands or hills far out, so the horizon has silhouettes: placed by the seed, 120 to 300 m away.
+public float distantLand(SceneShape s, float2 xz)
+{
+    float r2 = dot(xz, xz);
+    if (r2 < 80.0 * 80.0)
+        return -1e4;
+    float best = -1e4;
+    for (int i = 0; i < 5; i++)
+    {
+        float a = s.boundsMax.w * 1.7 + float(i) * 1.9 + sin(float(i) * 3.1) * 0.6;
+        float dist = 130.0 + 35.0 * float(i) + 20.0 * sin(float(i) * 5.3 + s.boundsMax.w);
+        float2 c = float2(cos(a), sin(a)) * dist;
+        float radius = 28.0 + 14.0 * frac(sin(float(i) * 12.9 + s.boundsMax.w) * 43758.5);
+        float k = length(xz - c) / radius;
+        if (k > 1.6)
+            continue;
+        float ridge = fbm<Perlin>((xz - c) * 0.035 + float(i) * 7.0, 4.0);
+        float height = (9.0 + 9.0 * frac(float(i) * 0.618 + s.boundsMax.w * 0.1)) * (1.0 + ridge * 0.6);
+        best = max(best, s.bed.x - s.far.y - 1.0 + (height + s.far.y) * pow(saturate(1.0 - k * k), 1.4));
+    }
+    return best;
 }
 
 float ellipsoid(float3 p, float3 r)

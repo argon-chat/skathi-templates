@@ -118,10 +118,16 @@ GBufferOut gbuffer(FullscreenVarying v)
         t = tSea;
         p = ro + rd * t;
         float time = f.eye.w;
-        float3 dn = Perlin.derivatives(float3(p.xz * 0.35, time * 0.25)).xyz;
-        float3 dn2 = Perlin.derivatives(float3(p.xz * 1.3 + 4.0, time * 0.6)).xyz;
-        float fade = exp(-t * 0.01);
-        n = normalize(float3(-(dn.x * 0.12 + dn2.x * 0.04) * fade, 1.0, -(dn.y * 0.12 + dn2.y * 0.04) * fade));
+        // A long swell rolling in from -x, wind chop over it, and ripples that fade out with distance.
+        float phase = dot(p.xz, float2(0.92, 0.38)) * 0.75 - time * 1.35;
+        float2 swell = float2(0.92, 0.38) * cos(phase) * 0.1;
+        float4 dn = Perlin.derivatives(float3(p.xz * 0.35, time * 0.25));
+        float4 dn2 = Perlin.derivatives(float3(p.xz * 1.3 + 4.0, time * 0.6));
+        float4 dn3 = Perlin.derivatives(float3(p.xz * 4.7 + 9.0, time * 1.3));
+        float fade = exp(-t * 0.012);
+        float fine = exp(-t * 0.06);
+        float2 slope = swell * exp(-t * 0.004) + (dn.yz * 0.1 + dn2.yz * 0.05) * fade + dn3.yz * 0.03 * fine;
+        n = normalize(float3(-slope.x, 1.0, -slope.y));
         material = MATERIAL_FAR_WATER;
         o.albedo = float4(0.0, 0.0, 0.0, 1.0);
         o.normal = float4(encodeOctahedral(n), 0.05, float(material));
@@ -144,7 +150,8 @@ GBufferOut gbuffer(FullscreenVarying v)
         float ground = p.y - groundHeight(s, p.xz, 4.0);
         material = obstacle < 0.01 ? MATERIAL_OBSTACLE : (rock < ground ? MATERIAL_ROCK : MATERIAL_GROUND);
         n = inside || material == MATERIAL_OBSTACLE ? detailNormal(world, p, t) : groundNormal(s, p, t);
-        SurfaceSample m = surface(look, material, p, n);
+        SurfaceSample m = surface(look, s, material, p, n);
+        n = bumpNormal(p, n, t * pixel / max(abs(dot(n, rd)), 0.25), m.relief);
         float ao = occlusion(world, p, n) * m.cavity;
         o.albedo = float4(m.albedo, ao);
         o.normal = float4(encodeOctahedral(n), m.roughness, float(material));

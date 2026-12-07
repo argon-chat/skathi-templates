@@ -82,7 +82,7 @@ const controls = reactive<SimControls>({
 
 const view = reactive<ViewSettings>({
   renderScale: 1,
-  surface: { radiusScale: 1.15, thicknessScale: 1, sprayDensity: 0.3, smoothing: 0.07, range: 0.12, iterations: 2 },
+  surface: { radiusScale: 1.15, thicknessScale: 1, sprayDensity: 0.3, smoothing: 0.09, range: 0.12, iterations: 3 },
   refraction: 1,
   reflections: 0.6,
   debugTarget: "",

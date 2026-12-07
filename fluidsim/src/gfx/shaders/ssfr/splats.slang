@@ -12,6 +12,15 @@ public struct Splat
     public float4 data;
 };
 
+/// A whitewater particle: spray, foam or a bubble the simulation sheds from churned water and carries.
+public struct WhitewaterParticle
+{
+    /// xyz: position (grid cells); w: life left (solver units), 0 for an empty slot.
+    public float4 position;
+    /// xyz: velocity (cells per unit); w: kind (0 spray in the air, 1 foam on the surface, 2 bubble).
+    public float4 velocity;
+};
+
 public struct SplatParams
 {
     /// x: radius scale, y: thickness per splat, z: density below which a particle is spray, w: 0.
@@ -42,8 +51,10 @@ public SplatVarying splatVertex(Frame f, Splat s, SplatParams params, uint verte
     SplatVarying o;
     const float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
     float2 c = corners[vertex];
-    float radius = s.position.w * params.size.x;
     bool isSpray = s.data.w < params.size.z;
+    // A particle with few neighbours shrinks toward nothing, so stray ones never read as balls.
+    float crowd = isSpray ? 1.0 : smoothstep(params.size.z, params.size.z + 0.55, s.data.w);
+    float radius = s.position.w * params.size.x * lerp(0.35, 1.0, crowd);
     if (radius <= 0.0 || isSpray != spray)
     {
         o.position = float4(0.0, 0.0, 2.0, 1.0);

@@ -4,12 +4,14 @@
 
 module world;
 
+import sk.color;
 import "terrain.slang";
 
 public static const uint MATERIAL_GROUND = 1u;
 public static const uint MATERIAL_ROCK = 2u;
 public static const uint MATERIAL_OBSTACLE = 3u;
 public static const uint MATERIAL_FAR_WATER = 4u;
+public static const uint MATERIAL_FOLIAGE = 5u;
 
 public struct SceneLook
 {
@@ -45,8 +47,9 @@ public struct WorldBlock
     public ConstantBuffer<SceneLook> look;
     public Texture3D<float> sdf;
     public SamplerState linear;
-    /// Per grid column: y = the highest fluid particle (cells × 256), -1 where there is none.
-    public StructuredBuffer<int2> columns;
+    /// Per grid column: y = the highest fluid particle (cells × 256, -1 where there is none), z = its
+    /// hottest particle (temperature × 1000).
+    public StructuredBuffer<int4> columns;
 };
 
 /// The baked distance where the volume covers `p`, the analytic ground beyond it.
@@ -59,6 +62,46 @@ public float coarseDistance(WorldBlock w, float3 p)
     else
         d = (p.y - groundHeight(s, p.xz, 3.0)) * 0.55;
     return min(d, obstacleDistance(s, p));
+}
+
+/// Luminance (cd/m²) of lava at temperature `t` (0 to 1): a blackbody from 750 K, a dull red, to 2200 K,
+/// yellow-white, with radiance rising as the fourth power of the temperature, scaled by the look's glow.
+public float3 lavaRadiance(SceneLook look, float t)
+{
+    float kelvin = 750.0 + 1450.0 * saturate(t);
+    float3 colour = pow(kelvinToSrgb(kelvin), float3(2.2));
+    float power = pow(kelvin / 2200.0, 4.0);
+    return colour * power * look.lava.x * step(0.02, t);
+}
+
+/// Light (lux) lava in the columns around `p` throws onto a surface with normal `n`: the glowing surface
+/// sampled on a disc of 2.4 m, each sample an emitting patch facing up.
+public float3 lavaIlluminance(WorldBlock w, float3 p, float3 n)
+{
+    SceneLook l = w.look;
+    float3 sum = float3(0.0);
+    const int samples = 16;
+    const float reach = 2.4;
+    float patch = 3.14159 * reach * reach / float(samples);
+    for (int i = 0; i < samples; i++)
+    {
+        float a = float(i) * 2.39996;
+        float r = sqrt((float(i) + 0.5) / float(samples)) * reach;
+        float2 xz = p.xz + float2(cos(a), sin(a)) * r;
+        int2 c = int2(floor((xz - l.domain.xz) / l.domain.w));
+        if (any(c < int2(0)) || any(c >= int2(l.grid.xz)))
+            continue;
+        int4 column = w.columns[uint(c.y) * l.grid.x + uint(c.x)];
+        if (column.y < 0 || column.z <= 0)
+            continue;
+        float3 q = float3(xz.x, l.domain.y + float(column.y) / 256.0 * l.domain.w, xz.y);
+        float3 d = q - p;
+        float dist2 = max(dot(d, d), 0.09);
+        float3 dir = d * rsqrt(dist2);
+        float facing = saturate(dot(n, dir)) * saturate(0.35 - dir.y);
+        sum += lavaRadiance(l, float(column.z) / 1000.0) * patch * facing / dist2;
+    }
+    return sum;
 }
 
 /// The fluid's surface height (world y) above `xz`, or a large negative number where there is none.

@@ -18,9 +18,13 @@ export interface Volume {
     sunKelvin: number;
     sunDisk: number;
     turbidity: number;
+    /** Fraction of the sky under cloud. */
+    clouds: number;
     skyIntensity: number;
     groundAlbedo: Rgb;
   };
+  /** Screen-space ambient occlusion: hemisphere radius (m) and an exponent on the openness. */
+  ambientOcclusion: { enabled: boolean; radius: number; strength: number };
   fog: {
     enabled: boolean;
     density: number;
@@ -61,9 +65,11 @@ export function defaultVolume(): Volume {
       sunKelvin: 5600,
       sunDisk: 1.2,
       turbidity: 2.5,
+      clouds: 0.35,
       skyIntensity: 1,
       groundAlbedo: [0.3, 0.28, 0.25],
     },
+    ambientOcclusion: { enabled: true, radius: 0.45, strength: 1.4 },
     fog: {
       enabled: true,
       density: 0.004,
@@ -150,6 +156,7 @@ export const VOLUME_SCHEMA: readonly ComponentSchema[] = [
       n("sunIlluminance", "Sun (lux)", 0, 130000, 100, 2),
       n("sunKelvin", "Sun temperature (K)", 1800, 9000, 50),
       n("turbidity", "Haze", 1, 10, 0.1),
+      n("clouds", "Clouds", 0, 1),
       n("skyIntensity", "Sky intensity", 0, 3),
       n("sunDisk", "Sun size (°)", 0.3, 4),
     ],
@@ -158,6 +165,11 @@ export const VOLUME_SCHEMA: readonly ComponentSchema[] = [
     id: "exposure",
     label: "Exposure",
     params: [n("ev100", "EV100", 2, 17, 0.1), n("compensation", "Compensation", -4, 4, 0.1)],
+  },
+  {
+    id: "ambientOcclusion",
+    label: "Ambient occlusion",
+    params: [n("radius", "Radius (m)", 0.1, 2), n("strength", "Strength", 0.5, 4)],
   },
   {
     id: "fog",

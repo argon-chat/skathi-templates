@@ -30,6 +30,10 @@ export interface SimControls {
 
 const PARAM_STRIDE = 256;
 const MAX_SUBSTEPS = 8;
+/** Whitewater particles kept at once, how many a fully foamed particle sheds per solver unit, and how long one lasts (s). */
+export const WHITEWATER = 65536;
+const WHITEWATER_RATE = 0.8;
+const WHITEWATER_LIFE = 2.5;
 
 /**
  * MLS-MPM on the GPU. Owns the particle and grid buffers, runs the substeps of a frame as one graph
@@ -45,7 +49,8 @@ export class Simulation {
   readonly freeList: GPUBuffer;
   readonly splats: GPUBuffer;
   readonly columns: GPUBuffer;
-  #seeds: GPUBuffer;
+  /** Spray, foam and bubbles: `WhitewaterParticle`s, a ring the simulation sheds into. */
+  readonly whitewater: GPUBuffer;
   readonly #params: GPUBuffer;
   readonly #paramWriter = mpmShader.structs.SimParams.writer();
   readonly #shader: LoadedShader<typeof mpmShader>;
@@ -82,7 +87,7 @@ export class Simulation {
     this.freeList = make("free list", capacity * 4);
     this.splats = make("splats", capacity * S.Splat.size);
     this.columns = make("columns", grid[0] * grid[2] * S.Column.size);
-    this.#seeds = make("seeds", 16);
+    this.whitewater = make("whitewater", WHITEWATER * S.WhitewaterParticle.size);
     this.#params = device.createBuffer({
       label: "sim params",
       size: PARAM_STRIDE * MAX_SUBSTEPS,
@@ -116,8 +121,8 @@ export class Simulation {
         freeList: this.freeList,
         splats: this.splats,
         columns: this.columns,
+        whitewater: this.whitewater,
         pick: this.pick,
-        seeds: this.#seeds,
         sdf: world.sdf.createView({ dimension: "3d" }),
         linear: samplers(this.device).linear,
         shape: world.shape,
@@ -130,25 +135,38 @@ export class Simulation {
   /** Starts over from `seeds` (x, y, z in cells and temperature per particle). */
   reset(seeds: ArrayBuffer, count: number) {
     const n = Math.min(count, this.capacity);
-    this.#seeds.destroy();
-    this.#seeds = this.device.createBuffer({
-      label: "seeds",
-      size: Math.max(16, n * 16),
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    if (n > 0) this.device.queue.writeBuffer(this.#seeds, 0, seeds, 0, n * 16);
+    // The seed kernel reads the seeds from the splats' positions; the frame's `splat` then overwrites them.
+    const stride = mpmShader.structs.Splat.size / 4;
+    const staged = new Float32Array(n * stride);
+    const from = new Float32Array(seeds, 0, n * 4);
+    for (let i = 0; i < n; i++) staged.set(from.subarray(i * 4, i * 4 + 4), i * stride);
+    if (n > 0) this.device.queue.writeBuffer(this.splats, 0, staged);
     this.#seedCount = n;
     this.#needsSeed = true;
     this.#time = 0;
     this.#emit.reset();
     this.#pour.reset();
-    const counters = mpmShader.structs.Counters.writer().setAll({ stamp: 0, free: 0, highWater: n, alive: n });
+    const counters = mpmShader.structs.Counters.writer().setAll({
+      stamp: 0,
+      free: 0,
+      highWater: n,
+      alive: n,
+      spare0: 0,
+      shed: 0,
+      spare1: 0,
+      spare2: 0,
+    });
     this.device.queue.writeBuffer(
       this.counters,
       0,
       new Uint8Array(counters.buffer, counters.byteOffset, counters.byteLength),
     );
     this.alive = n;
+    this.device.queue.writeBuffer(
+      this.whitewater,
+      0,
+      new Uint8Array(WHITEWATER * mpmShader.structs.WhitewaterParticle.size),
+    );
     this.#makeGroup();
   }
 
@@ -162,7 +180,7 @@ export class Simulation {
     material: Material,
     style: keyof typeof STYLE,
     controls: SimControls,
-    extras: { emitter: Emitter | null; waves: Waves | null },
+    extras: { emitter: Emitter | null; waves: Waves | null; outflow: number },
   ) {
     const group = this.#group;
     if (!group) return;
@@ -180,7 +198,10 @@ export class Simulation {
           ? paddle(t, extras.waves.amplitude, extras.waves.period, this.cell, unit, margin)
           : { x: 0, v: 0 };
       const emitter = extras.emitter;
-      const emitting = !!emitter && controls.emitter && t < emitter.duration;
+      // A source that never stops holds back once the domain is three quarters full, so the particle
+      // count, and with it the solver's cost, stays bounded whatever drains away.
+      const room = this.alive < this.capacity * 0.75;
+      const emitting = !!emitter && controls.emitter && t < emitter.duration && room;
       const pouring = controls.tool === "pour" && controls.toolActive;
       let emit = 0;
       let fromTool = false;
@@ -196,7 +217,7 @@ export class Simulation {
         step: [SOLVER_DT, gravityCells(controls.gravity, this.cell, unit), FIXED_POINT, t / unit],
         fluid: [material.restDensity, material.stiffness, material.viscosity, material.cohesion],
         elastic: [material.shear, material.relaxation, material.coldViscosity, material.crustStiffness],
-        thermal: [material.surfaceCooling, material.rockCooling, material.ventHeating, 0],
+        thermal: [material.surfaceCooling, material.rockCooling, material.ventHeating, extras.outflow / this.cell],
         foam: [material.foamSpeed, material.foamStrain, material.foamKeep, material.impactFoam],
         domain: [...this.domainMin, this.cell],
         walls: [margin, material.friction, wave.x, wave.v],
@@ -209,6 +230,7 @@ export class Simulation {
         emitter: [...at, (emitter?.radius ?? 0) / this.cell],
         emitterVel: [...ev.map((v) => speedCells(v, this.cell, unit)), emitter?.temperature ?? 0],
         counts: [emit, (this.#frame * 16 + s) >>> 0, STYLE[style], fromTool ? 1 : 0],
+        whitewater: [style === "water" ? WHITEWATER_RATE : 0, SOLVER_DT * substeps, WHITEWATER_LIFE / unit, WHITEWATER],
       });
       this.device.queue.writeBuffer(
         this.#params,
@@ -221,6 +243,7 @@ export class Simulation {
         grid: [...this.grid, this.capacity],
         domain: [...this.domainMin, this.cell],
         counts: [this.#seedCount, 0, STYLE[style], 0],
+        whitewater: [0, 0, 0, WHITEWATER],
       });
       this.device.queue.writeBuffer(
         this.#params,
@@ -267,6 +290,11 @@ export class Simulation {
           run("g2p", this.capacity);
           if (plan.emit > 0) run("emit", plan.emit);
         });
+        if (style === "water" && steps > 0) {
+          pass.setBindGroup(0, group, [(steps - 1) * PARAM_STRIDE]);
+          run("shedWhitewater", this.capacity);
+          run("moveWhitewater", WHITEWATER);
+        }
         pass.setBindGroup(0, group, [0]);
         run("clearColumns", this.grid[0] * this.grid[2]);
         run("splat", this.capacity);
@@ -297,7 +325,7 @@ export class Simulation {
       this.freeList,
       this.splats,
       this.columns,
-      this.#seeds,
+      this.whitewater,
       this.#params,
     ])
       b.destroy();

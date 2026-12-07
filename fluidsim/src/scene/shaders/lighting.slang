@@ -1,6 +1,7 @@
-// Deferred lighting. Reads: G-buffer, scene depth, sun shadows, the ambient probe and the fluid height
-// field. Writes: the lit opaque scene, pre-exposed linear HDR. A physically based model: GGX specular
-// with Smith visibility and Schlick Fresnel, Lambert diffuse kept energy-conserving by (1 - F). Light
+// Deferred lighting. Reads: G-buffer, scene depth, sun shadows, ambient occlusion, the ambient probe and
+// the fluid height field. Writes: the lit opaque scene, pre-exposed linear HDR. A physically based
+// model: GGX specular with Smith visibility and Schlick Fresnel, Lambert diffuse kept energy-conserving
+// by (1 - F). Lava lights the rock around it from the fluid's column temperatures. Light
 // that reaches the floor through water is absorbed on its way down and focused into caustics; the
 // absorption along the view ray through the water is the fluid pass's job.
 
@@ -45,6 +46,8 @@ struct DeferredLighting : IFullscreenPass
     [SkUnfilterable] Texture2D<float4> normals;
     [SkUnfilterable] Texture2D<float4> emission;
     [SkUnfilterable] Texture2D<float> shadow;
+    /// Screen-space ambient occlusion, 1 open.
+    [SkUnfilterable] Texture2D<float> occlusion;
 
     float4 shade(PassInput input)
     {
@@ -67,18 +70,22 @@ struct DeferredLighting : IFullscreenPass
 
         if (material == MATERIAL_FAR_WATER)
         {
+            // Open sea: water-leaving light from deep below (a few percent of what falls on it, blue-green,
+            // brighter where the view grazes a wave's sunlit face), Fresnel sky reflection, sun glitter.
             float3 r = reflect(-v, n);
             r.y = abs(r.y);
             float fr;
-            float spec = ggxSpecular(n, v, l, 0.07, 0.02, fr);
+            float spec = ggxSpecular(n, v, l, 0.09, 0.02, fr);
             float fv = 0.02 + 0.98 * pow(1.0 - saturate(dot(n, v)), 5.0);
-            float3 deep = look.scatter.rgb * 0.06 * (ambientIrradiance(frame.ambient, float3(0, 1, 0)) + sunLux * max(l.y, 0.0)) / PI;
-            float3 lw = lerp(deep, skyRadiance(f, r), fv) + sunLux * spec;
+            float3 down = ambientIrradiance(frame.ambient, float3(0, 1, 0)) + sunLux * max(l.y, 0.0) * sun;
+            float crest = saturate(dot(n, normalize(float3(l.x, 0.0, l.z) + float3(0.0, 0.3, 0.0))) * 1.5 - 0.9);
+            float3 deep = look.scatter.rgb * (0.11 + crest * 0.25) * down / PI;
+            float3 lw = lerp(deep, skyRadiance(f, r), fv) + sunLux * spec * sun;
             return float4(lw * f.exposure.x, 1.0);
         }
 
         float3 base = g0.rgb;
-        float ao = g0.a;
+        float ao = g0.a * occlusion.Load(px);
         float3 sunAtSurface = sunLux;
         float3 ambientTint = float3(1.0);
         float wetness = 0.0;
@@ -87,6 +94,9 @@ struct DeferredLighting : IFullscreenPass
             float top = fluidTop(world, p.xz);
             float under = top - p.y;
             wetness = saturate((under + 0.12) / 0.12);
+            // Rock the waves keep washing stays wet up to well above the still water line.
+            float sea = world.shape.far.x;
+            wetness = max(wetness, smoothstep(sea + 0.7, sea + 0.1, p.y) * step(length(p.xz), 60.0));
             if (under > 0.0)
             {
                 float3 sigma = look.absorption.rgb;
@@ -105,6 +115,12 @@ struct DeferredLighting : IFullscreenPass
         float nl = saturate(dot(n, l));
         float3 diffuse = base / PI * nl * (1.0 - fresnel);
         float3 direct = (diffuse + spec) * sunAtSurface * sun;
+        if (material == MATERIAL_FOLIAGE)
+        {
+            // Leaves are thin: sunlight from behind comes through them, yellower than it went in.
+            float through = saturate(dot(-n, l)) * (0.6 + 0.4 * pow(saturate(dot(-v, l)), 4.0));
+            direct += base * float3(1.1, 1.2, 0.6) * through * 0.55 / PI * sunAtSurface * sun;
+        }
 
         float nv = saturate(dot(n, v));
         float fAmbient = 0.04 + 0.96 * pow(1.0 - nv, 5.0) / (1.0 + 4.0 * roughness * roughness);
@@ -115,6 +131,8 @@ struct DeferredLighting : IFullscreenPass
         float3 ambient = (base / PI * irradiance * (1.0 - fAmbient) * ao + skyR * fAmbient * specOcclusion) * ambientTint;
         // Light bounced off the sunlit ground into shadowed rock, roughly.
         ambient += base / PI * look.bed.rgb * sunLux * 0.04 * saturate(-n.y * 0.5 + 0.5) * ao;
+        if (look.grid.w == 2u)
+            ambient += base / PI * lavaIlluminance(world, p + n * 0.05, n) * lerp(ao, 1.0, 0.5);
 
         float3 lum = (direct + ambient) * f.exposure.x + emission.Load(px).rgb;
         return float4(lum, 1.0);

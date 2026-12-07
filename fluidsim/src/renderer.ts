@@ -1,10 +1,12 @@
 // The frame, as an ordered list of graph passes (see README.md for the walk-through):
 //
-//   Fluid simulation → Ambient probe → G-buffer → Sun shadows → Deferred lighting → Sky → Colour pyramid →
-//   Fluid depth → Fluid thickness → Fluid smoothing → Fluid surface → Spray and embers → Fog → Pick →
+//   Fluid simulation → Ambient probe → G-buffer → Props → Sun shadows → Ambient occlusion (+ blur) →
+//   Deferred lighting → Sky → Colour pyramid → Fluid depth → Fluid thickness → Fluid smoothing →
+//   Whitewater foam → Fluid surface → Spray and embers → Whitewater spray → Fog → Pick →
 //   post stack (or the frame debugger's view) → canvas.
 
 import { GpuTimer, type GpuTimes } from "skathi:gpu";
+import { AmbientOcclusionPass } from "./gfx/ao";
 import { OrbitCamera } from "./gfx/camera";
 import { DebugView } from "./gfx/debug-view";
 import { FogPass } from "./gfx/fog";
@@ -19,12 +21,12 @@ import { AmbientProbe, SkyPass } from "./gfx/sky";
 import { ScreenSpaceFluid, type SurfaceSettings } from "./gfx/ssfr";
 import { uploadVolume } from "./gfx/textures";
 import { defaultVolume, withOverrides, type Volume } from "./gfx/volume";
-import { FluidSurfacePass, PickPass, SprayPass } from "./fluid/passes";
-import { Simulation, type SimControls } from "./fluid/simulation";
+import { FluidSurfacePass, PickPass, SprayPass, WhitewaterPass } from "./fluid/passes";
+import { Simulation, WHITEWATER, type SimControls } from "./fluid/simulation";
 import { gridSize, QUALITY, type Quality } from "./fluid/units";
 import { SceneBaker } from "./scene/baker";
 import type { BakeProgress } from "./scene/bake-protocol";
-import { GBufferPass, LightingPass, ShadowPass } from "./scene/passes";
+import { GBufferPass, LightingPass, PropsPass, ShadowPass } from "./scene/passes";
 import { SCENES } from "./scene/scenes";
 import { MAX_OBSTACLES, shapeFields, STYLE, type SceneId, type SceneSpec } from "./scene/spec";
 import { SceneWorld } from "./scene/world";
@@ -91,13 +93,16 @@ export class Renderer {
   readonly #frame: FrameConstants;
   readonly #ambient: AmbientProbe;
   readonly #gbuffer: GBufferPass;
+  readonly #props: PropsPass;
   readonly #shadows: ShadowPass;
+  readonly #occlusion: AmbientOcclusionPass;
   readonly #lighting: LightingPass;
   readonly #sky: SkyPass;
   readonly #pyramid: ColorPyramid;
   readonly #ssfr: ScreenSpaceFluid;
   readonly #surface: FluidSurfacePass;
   readonly #spray: SprayPass;
+  readonly #whitewater: WhitewaterPass;
   readonly #fog: FogPass;
   readonly #pick: PickPass;
   readonly #post: PostStack;
@@ -119,13 +124,16 @@ export class Renderer {
     this.#frame = new FrameConstants(device);
     this.#ambient = new AmbientProbe(device, this.#frame);
     this.#gbuffer = new GBufferPass(device, this.#frame);
+    this.#props = new PropsPass(device, this.#frame);
     this.#shadows = new ShadowPass(device, this.#frame);
+    this.#occlusion = new AmbientOcclusionPass(device, this.#frame);
     this.#lighting = new LightingPass(device, this.#frame);
     this.#sky = new SkyPass(device, this.#frame);
     this.#pyramid = new ColorPyramid(device);
     this.#ssfr = new ScreenSpaceFluid(device, this.#frame);
     this.#surface = new FluidSurfacePass(device, this.#frame);
     this.#spray = new SprayPass(device, this.#frame);
+    this.#whitewater = new WhitewaterPass(device, this.#frame);
     this.#fog = new FogPass(device, this.#frame);
     this.#pick = new PickPass(device, this.#frame);
     this.#post = new PostStack(device, this.#frame);
@@ -276,7 +284,11 @@ export class Renderer {
     const { sim, world, spec } = s;
     world.updateLook(sim.cell, sim.grid);
 
-    sim.add(g, spec.material, spec.id, controls, { emitter: spec.emitter, waves: spec.waves });
+    sim.add(g, spec.material, spec.id, controls, {
+      emitter: spec.emitter,
+      waves: spec.waves,
+      outflow: spec.outflow,
+    });
     this.#ambient.add(g);
 
     const names = {
@@ -286,8 +298,17 @@ export class Renderer {
       depth: "Scene depth",
     };
     this.#gbuffer.add(g, world, names);
+    this.#props.add(g, world, names);
     this.#shadows.add(g, world, { depth: names.depth, normals: names.normals, target: "Sun shadows" });
-    this.#lighting.add(g, world, { ...names, shadow: "Sun shadows", target: "Lighting" });
+    const ao = volume.ambientOcclusion;
+    if (ao.enabled)
+      this.#occlusion.add(g, { depth: names.depth, normals: names.normals, target: "Ambient occlusion" }, ao);
+    this.#lighting.add(g, world, {
+      ...names,
+      shadow: "Sun shadows",
+      occlusion: ao.enabled ? "Ambient occlusion" : null,
+      target: "Lighting",
+    });
     this.#sky.add(g, { depth: names.depth, target: "Lighting" });
 
     g.createTexture("Colour pyramid", {
@@ -303,6 +324,14 @@ export class Renderer {
       ...view.surface,
       fovY: this.camera.fovY,
     });
+    const whitewater = spec.id === "water" ? { buffer: sim.whitewater, count: WHITEWATER } : null;
+    if (whitewater) {
+      this.#whitewater.addFoam(g, world, whitewater, {
+        sceneDepth: names.depth,
+        fluidDepth: "Fluid depth",
+        thickness: "Fluid thickness",
+      });
+    }
     this.#surface.add(
       g,
       world,
@@ -317,6 +346,13 @@ export class Renderer {
       { refraction: view.refraction, reflections: view.reflections },
     );
     this.#spray.add(g, world, this.#ssfr, splats, { sceneDepth: names.depth, target: "Lighting" });
+    if (whitewater) {
+      this.#whitewater.addSpray(g, world, whitewater, {
+        sceneDepth: names.depth,
+        fluidDepth: "Fluid depth",
+        target: "Lighting",
+      });
+    }
     if (volume.fog.enabled) this.#fog.add(g, { depth: names.depth, overlay: "Fluid depth", target: "Lighting" });
     this.#pick.add(g, world, { sceneDepth: names.depth, fluidDepth: "Fluid depth" }, this.pointer);
 
@@ -389,6 +425,7 @@ export class Renderer {
     this.#baker.terminate();
     this.scene?.sim.destroy();
     this.scene?.world.destroy();
+    this.#props.destroy();
     this.#graph.destroy();
     this.timer.destroy();
     this.#frame.destroy();

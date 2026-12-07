@@ -1,14 +1,17 @@
-// The opaque scenery's passes, in frame order: G-buffer (ray-marched, with depth), sun shadows,
-// deferred lighting. Each reads and writes graph textures by name; see the shader of each for why it
-// sits where it does.
+// The opaque scenery's passes, in frame order: G-buffer (ray-marched, with depth), props (rasterized
+// into the same G-buffer), sun shadows, deferred lighting. Each reads and writes graph textures by name;
+// see the shader of each for why it sits where it does.
 
-import { loadShader } from "skathi:gpu";
+import { loadShader, type LoadedShader } from "skathi:gpu";
 import gbufferShader from "./shaders/gbuffer.slang";
 import lightingShader from "./shaders/lighting.slang";
+import propsShader from "./shaders/props.slang";
 import shadowShader from "./shaders/shadows.slang";
 import type { FrameConstants } from "../gfx/frame";
 import { FullscreenPass, type PassOf } from "../gfx/fullscreen";
 import type { RenderGraph } from "../gfx/graph";
+import { buildPropMesh, PROP_KINDS, scatterProps, type PropInstances, type PropMesh } from "./props";
+import type { SceneSpec } from "./spec";
 import type { SceneWorld } from "./world";
 
 export interface GBufferNames {
@@ -58,6 +61,94 @@ export class GBufferPass {
   }
 }
 
+/** Scenery props drawn into the G-buffer after the marched scenery, with a depth test against it. */
+export class PropsPass {
+  readonly #shader: LoadedShader<typeof propsShader>;
+  readonly #pipeline: GPURenderPipeline;
+  readonly #mesh: PropMesh;
+  readonly #vertices: GPUBuffer;
+  #instances: { spec: SceneSpec; buffer: GPUBuffer; group: GPUBindGroup; ranges: PropInstances["ranges"] } | null =
+    null;
+
+  constructor(
+    private readonly device: GPUDevice,
+    private readonly frame: FrameConstants,
+  ) {
+    this.#shader = loadShader(device, propsShader);
+    this.#pipeline = device.createRenderPipeline({
+      label: "props",
+      layout: this.#shader.pipelineLayout,
+      vertex: { module: this.#shader.module, entryPoint: "propVertex" },
+      fragment: {
+        module: this.#shader.module,
+        entryPoint: "propFragment",
+        targets: [{ format: "rgba8unorm" }, { format: "rgba16float" }, { format: "rgba16float" }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+    });
+    this.#mesh = buildPropMesh();
+    this.#vertices = device.createBuffer({
+      label: "prop vertices",
+      size: this.#mesh.vertices.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#vertices, 0, this.#mesh.vertices);
+  }
+
+  #instancesFor(spec: SceneSpec) {
+    if (this.#instances?.spec === spec) return this.#instances;
+    this.#instances?.buffer.destroy();
+    const scattered = scatterProps(spec.props, spec.shape.seed);
+    const buffer = this.device.createBuffer({
+      label: "prop instances",
+      size: Math.max(48, scattered.data.byteLength),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    if (scattered.data.byteLength > 0) this.device.queue.writeBuffer(buffer, 0, scattered.data);
+    const group = this.#shader.bindGroup("props", { vertices: this.#vertices, instances: buffer });
+    this.#instances = { spec, buffer, group, ranges: scattered.ranges };
+    return this.#instances;
+  }
+
+  add(graph: RenderGraph, world: SceneWorld, out: GBufferNames) {
+    const instances = this.#instancesFor(world.spec);
+    if (PROP_KINDS.every((k) => instances.ranges[k].count === 0)) return;
+    graph.addPass({
+      name: "Props",
+      reads: [],
+      writes: [out.albedo, out.normals, out.emission, out.depth],
+      run: (ctx) => {
+        const pass = ctx.encoder.beginRenderPass({
+          label: "props",
+          colorAttachments: [out.albedo, out.normals, out.emission].map((name) => ({
+            view: ctx.view(name),
+            loadOp: "load" as const,
+            storeOp: "store" as const,
+          })),
+          depthStencilAttachment: { view: ctx.view(out.depth), depthLoadOp: "load", depthStoreOp: "store" },
+          ...ctx.timing(),
+        });
+        pass.setPipeline(this.#pipeline);
+        pass.setBindGroup(0, this.frame.group);
+        pass.setBindGroup(1, world.group);
+        pass.setBindGroup(2, instances.group);
+        for (const kind of PROP_KINDS) {
+          const mesh = this.#mesh.ranges[kind];
+          const inst = instances.ranges[kind];
+          if (inst.count > 0) pass.draw(mesh.count, inst.count, mesh.first, inst.first);
+        }
+        pass.end();
+      },
+    });
+  }
+
+  destroy() {
+    this.#vertices.destroy();
+    this.#instances?.buffer.destroy();
+  }
+}
+
 export class ShadowPass {
   readonly #pass: PassOf<typeof shadowShader>;
 
@@ -93,19 +184,35 @@ export class ShadowPass {
 
 export class LightingPass {
   readonly #pass: PassOf<typeof lightingShader>;
+  /** Stands in for the ambient occlusion when it is off. */
+  readonly #open: GPUTextureView;
 
   constructor(
     device: GPUDevice,
     private readonly frame: FrameConstants,
   ) {
     this.#pass = new FullscreenPass(device, loadShader(device, lightingShader), "deferred lighting");
+    const open = device.createTexture({
+      label: "no occlusion",
+      size: [1, 1],
+      format: "r8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture({ texture: open }, new Uint8Array([255]), {}, [1, 1]);
+    this.#open = open.createView();
   }
 
-  add(graph: RenderGraph, world: SceneWorld, io: GBufferNames & { shadow: string; target: string }) {
+  /** `io.occlusion` is null when ambient occlusion is off. */
+  add(
+    graph: RenderGraph,
+    world: SceneWorld,
+    io: GBufferNames & { shadow: string; occlusion: string | null; target: string },
+  ) {
     graph.createTexture(io.target, { format: "rgba16float", visual: "hdr" });
+    const occlusion = io.occlusion;
     graph.addPass({
       name: "Deferred lighting",
-      reads: [io.albedo, io.normals, io.emission, io.depth, io.shadow],
+      reads: [io.albedo, io.normals, io.emission, io.depth, io.shadow, ...(occlusion ? [occlusion] : [])],
       writes: [io.target],
       run: (ctx) => {
         const views = {
@@ -114,6 +221,7 @@ export class LightingPass {
           normals: ctx.view(io.normals),
           emission: ctx.view(io.emission),
           shadow: ctx.view(io.shadow),
+          occlusion: occlusion ? ctx.view(occlusion) : this.#open,
         };
         const group = this.#pass.groups.get(Object.values(views), () =>
           this.#pass.shader.bindGroup("deferredLighting", views),

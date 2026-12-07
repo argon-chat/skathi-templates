@@ -25,7 +25,7 @@ public struct Frame
     public float4 sunDir;
     /// rgb: sun illuminance above the atmosphere in lux, coloured by its temperature; w: disk radius in radians.
     public float4 sunLight;
-    /// x: turbidity, y: sky intensity, z: below-horizon fade, w: 0.
+    /// x: turbidity, y: sky intensity, z: below-horizon fade, w: cloud cover (0 to 1).
     public float4 sky;
     /// rgb: ground albedo for the lower hemisphere of the sky.
     public float4 ground;

@@ -40,18 +40,28 @@ struct GridNode
     Atomic<int> vz;
 };
 
+/// What the renderer knows of a grid column: its top (cells × 256) and its hottest particle
+/// (temperature × 1000). `stamp` and `spare` pad it to 16 bytes and keep sk's layout probe happy.
 struct Column
 {
     int stamp;
     Atomic<int> top;
+    Atomic<int> heat;
+    int spare;
 };
 
+/// `shed` counts the whitewater particles ever shed: the next goes to that slot modulo the capacity, over
+/// the oldest.
 struct Counters
 {
     int stamp;
     Atomic<int> free;
     Atomic<int> highWater;
     Atomic<int> alive;
+    int spare0;
+    Atomic<int> shed;
+    int spare1;
+    int spare2;
 };
 
 struct SimParams
@@ -64,7 +74,8 @@ struct SimParams
     float4 fluid;
     /// x: shear modulus, y: plastic relaxation per step, z: viscosity of cold lava, w: crust stiffness.
     float4 elastic;
-    /// x: surface cooling, y: cooling against rock, z: heating near the emitter, w: 0.
+    /// x: surface cooling, y: cooling against rock, z: heating near the emitter, w: cells inside the +x
+    /// wall past which the fluid flows out of the domain (0: none).
     float4 thermal;
     /// x: speed that whips up foam, y: strain that does, z: foam kept per step, w: impact foam.
     float4 foam;
@@ -80,6 +91,9 @@ struct SimParams
     float4 emitterVel;
     /// x: particles to emit this step, y: random seed, z: material (0 water, 1 slime, 2 lava), w: emit from the tool.
     uint4 counts;
+    /// x: whitewater shed per unit of foam per solver unit, y: the frame's step (solver units), z: whitewater
+    /// lifetime (solver units), w: whitewater capacity.
+    float4 whitewater;
 };
 
 struct Sim
@@ -90,10 +104,9 @@ struct Sim
     RWStructuredBuffer<uint> freeList;
     RWStructuredBuffer<Splat> splats;
     RWStructuredBuffer<Column> columns;
+    RWStructuredBuffer<WhitewaterParticle> whitewater;
     /// [0]: the camera's medium, [1]: pointer hit (world xyz, w 1 when it hit), [2]: pointer motion (world xyz).
     StructuredBuffer<float4> pick;
-    /// The first particles at a reset: xyz position (cells), w temperature.
-    StructuredBuffer<float4> seeds;
     Texture3D<float> sdf;
     SamplerState linear;
     ConstantBuffer<SceneShape> shape;
@@ -501,7 +514,9 @@ void g2p(uint3 id : SV_DispatchThreadID)
     pt.state.y += dt;
 
     float4 hit = sim.pick[1];
-    if (uint(k.tool.z) == 4u && hit.w > 0.5 && length(p - toCells(hit.xyz)) < k.tool.x * 0.6)
+    bool drained = uint(k.tool.z) == 4u && hit.w > 0.5 && length(p - toCells(hit.xyz)) < k.tool.x * 0.6;
+    bool outflow = k.thermal.w > 0.0 && p.x > hi.x - k.thermal.w;
+    if (drained || outflow)
     {
         pt.state.x = 0.0;
         int slot = sim.counters[0].free.add(1);
@@ -568,6 +583,7 @@ void clearColumns(uint3 id : SV_DispatchThreadID)
     if (id.x >= g.x * g.z)
         return;
     sim.columns[id.x].top.store(-1);
+    sim.columns[id.x].heat.store(0);
 }
 
 [SkShader("compute")]
@@ -595,7 +611,9 @@ void splat(uint3 id : SV_DispatchThreadID)
     {
         uint3 g = k.grid.xyz;
         int2 c = clamp(int2(pt.position.xz), int2(0), int2(g.xz) - 1);
-        sim.columns[uint(c.y) * g.x + uint(c.x)].top.max(int(pt.position.y * 256.0));
+        uint column = uint(c.y) * g.x + uint(c.x);
+        sim.columns[column].top.max(int(pt.position.y * 256.0));
+        sim.columns[column].heat.max(int(saturate(pt.position.w) * 1000.0));
     }
 }
 
@@ -619,9 +637,108 @@ void seed(uint3 id : SV_DispatchThreadID)
     pt.state = float4(0.0);
     if (id.x < k.counts.x)
     {
-        float4 s = sim.seeds[id.x];
+        // At a reset the splats hold the seeds until this frame's `splat` writes them.
+        float4 s = sim.splats[id.x].position;
         pt.position = s;
         pt.state = float4(1.0, 0.0, hash(float(id.x) * 1.37), 1.0);
     }
     sim.particles[id.x] = pt;
+}
+
+// Whitewater (after Ihmsen et al. 2012, simplified): once a frame, after the substeps, water particles
+// shed diffuse particles in proportion to their foam (fast, sheared, thrown against rock or breaking at
+// the surface), and every diffuse particle moves by what the grid around it holds: in the air it flies
+// as spray under gravity, at the surface it rides the flow as foam, under water it follows the flow and
+// rises as a bubble.
+
+[SkShader("compute")]
+[SkWorkgroup(64)]
+void shedWhitewater(uint3 id : SV_DispatchThreadID)
+{
+    SimParams k = sim.params;
+    if (id.x >= k.grid.w)
+        return;
+    Particle pt = sim.particles[id.x];
+    if (pt.state.x < 0.5 || pt.velocity.w < 0.05)
+        return;
+    float chance = hash(float2(float(id.x), float(k.counts.y & 0xffffu)));
+    int count = min(int(floor(pt.velocity.w * k.whitewater.x * k.whitewater.y + chance)), 3);
+    uint capacity = uint(k.whitewater.w);
+    for (int i = 0; i < count; i++)
+    {
+        uint slot = uint(sim.counters[0].shed.add(1)) % capacity;
+        float3 jitter = hash3(float3(float(id.x), float(i), float(k.counts.y & 0xffffu))) - 0.5;
+        WhitewaterParticle w;
+        w.position = float4(pt.position.xyz + jitter * 0.9, k.whitewater.z * (0.5 + chance));
+        w.velocity = float4(pt.velocity.xyz * (1.0 + jitter.y * 0.2) + jitter * length(pt.velocity.xyz) * 0.35, 0.0);
+        sim.whitewater[slot] = w;
+    }
+}
+
+[SkShader("compute")]
+[SkWorkgroup(64)]
+void moveWhitewater(uint3 id : SV_DispatchThreadID)
+{
+    SimParams k = sim.params;
+    if (id.x >= uint(k.whitewater.w))
+        return;
+    WhitewaterParticle w = sim.whitewater[id.x];
+    if (w.position.w <= 0.0)
+        return;
+    float dt = k.whitewater.y;
+    float3 p = w.position.xyz;
+    int3 base = int3(floor(p));
+    float3 f = p - float3(base);
+    float mass = 0.0;
+    float3 flow = float3(0.0);
+    float weight = 0.0;
+    for (int c = 0; c < 8; c++)
+    {
+        int3 o = int3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
+        int3 n = base + o;
+        if (!inNodes(n))
+            continue;
+        float3 t = lerp(1.0 - f, f, float3(o));
+        float wn = t.x * t.y * t.z;
+        uint i = nodeIndex(n);
+        float m = decode(sim.cells[i].mass.load());
+        mass += m * wn;
+        if (m > 1e-6)
+        {
+            flow += float3(decode(sim.cells[i].vx.load()), decode(sim.cells[i].vy.load()), decode(sim.cells[i].vz.load())) * wn;
+            weight += wn;
+        }
+    }
+    flow /= max(weight, 1e-4);
+    float fill = mass / max(k.fluid.x, 1e-3);
+    float3 v = w.velocity.xyz;
+    float kind;
+    float decay;
+    if (fill < 0.2)
+    {
+        v.y += k.step.y * dt;
+        v *= 1.0 - 0.015 * dt;
+        kind = 0.0;
+        decay = 1.0;
+    }
+    else if (fill < 0.7)
+    {
+        v = float3(flow.x, min(flow.y, 0.0) * 0.5, flow.z);
+        kind = 1.0;
+        decay = 0.45;
+    }
+    else
+    {
+        v = flow + float3(0.0, -k.step.y * 0.04, 0.0);
+        kind = 2.0;
+        decay = 2.5;
+    }
+    p += v * dt;
+    float life = w.position.w - dt * decay;
+    float3 hi = float3(k.grid.xyz) - 1.5;
+    if (any(p < float3(1.0)) || any(p > hi) || solidDistance(p) < 0.0)
+        life = 0.0;
+    w.position = float4(p, max(life, 0.0));
+    w.velocity = float4(v, kind);
+    sim.whitewater[id.x] = w;
 }

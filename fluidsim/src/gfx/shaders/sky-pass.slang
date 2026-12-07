@@ -16,7 +16,7 @@ struct SkyPass : IFullscreenPass
             discard;
         Frame f = frame.view;
         float3 dir = rayDirection(f, input.uv);
-        float3 l = skyRadiance(f, dir) + sunDisk(f, dir);
+        float3 l = skyRadiance(f, dir) + sunDisk(f, dir) * (1.0 - cloudCover(dir, f.eye.w, f.sky.w));
         return float4(min(l * f.exposure.x, float3(60000.0)), 1.0);
     }
 };

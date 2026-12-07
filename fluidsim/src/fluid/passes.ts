@@ -1,14 +1,15 @@
 // The fluid's passes after screen-space fluid rendering has made its depth and thickness: the surface
-// (the refractive transparent of the frame), spray and embers, and the pointer pick the next frame's
-// tools read.
+// (the refractive transparent of the frame), spray and embers, whitewater, and the pointer pick the next
+// frame's tools read.
 
 import { loadShader, readBuffer, type LoadedShader } from "skathi:gpu";
 import compositeShader from "./shaders/composite.slang";
 import pickShader from "./shaders/pick.slang";
 import sprayShader from "./shaders/spray.slang";
+import whitewaterShader from "./shaders/whitewater.slang";
 import type { FrameConstants } from "../gfx/frame";
-import { ALPHA_OVER, BindGroupCache, FullscreenPass, samplers, type PassOf } from "../gfx/fullscreen";
-import type { RenderGraph } from "../gfx/graph";
+import { ADDITIVE, ALPHA_OVER, BindGroupCache, FullscreenPass, samplers, type PassOf } from "../gfx/fullscreen";
+import type { PassContext, RenderGraph } from "../gfx/graph";
 import type { ScreenSpaceFluid } from "../gfx/ssfr";
 import type { SceneWorld } from "../scene/world";
 
@@ -118,6 +119,125 @@ export class SprayPass {
         if (splats.count > 0) pass.draw(6, splats.count);
         pass.end();
       },
+    });
+  }
+}
+
+type WhitewaterParams = ReturnType<typeof whitewaterShader.structs.WhitewaterParams.writer>;
+
+/** Whitewater: foam into the fluid's thickness before the surface, spray and bubbles over the frame after it. */
+export class WhitewaterPass {
+  readonly #shader: LoadedShader<typeof whitewaterShader>;
+  readonly #foam: GPURenderPipeline;
+  readonly #spray: GPURenderPipeline;
+  readonly #foamParams = whitewaterShader.structs.WhitewaterParams.writer();
+  readonly #sprayParams = whitewaterShader.structs.WhitewaterParams.writer();
+  readonly #groups = new BindGroupCache();
+
+  constructor(
+    private readonly device: GPUDevice,
+    private readonly frame: FrameConstants,
+  ) {
+    this.#shader = loadShader(device, whitewaterShader);
+    const pipeline = (label: string, stage: "foam" | "spray", blend: GPUBlendState) =>
+      device.createRenderPipeline({
+        label,
+        layout: this.#shader.pipelineLayout,
+        vertex: { module: this.#shader.module, entryPoint: `${stage}Vertex` },
+        fragment: {
+          module: this.#shader.module,
+          entryPoint: `${stage}Fragment`,
+          targets: [{ format: "rgba16float", blend }],
+        },
+      });
+    this.#foam = pipeline("whitewater foam", "foam", ADDITIVE);
+    this.#spray = pipeline("whitewater spray", "spray", ALPHA_OVER);
+  }
+
+  #draw(
+    ctx: PassContext,
+    pipeline: GPURenderPipeline,
+    params: GPUBindGroup,
+    world: SceneWorld,
+    target: string,
+    count: number,
+  ) {
+    const pass = ctx.encoder.beginRenderPass({
+      label: "whitewater",
+      colorAttachments: [{ view: ctx.view(target), loadOp: "load", storeOp: "store" }],
+      ...ctx.timing(),
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.frame.group);
+    pass.setBindGroup(1, world.group);
+    pass.setBindGroup(2, params);
+    pass.draw(6, count);
+    pass.end();
+  }
+
+  #group(
+    ctx: PassContext,
+    particles: GPUBuffer,
+    params: WhitewaterParams,
+    io: { sceneDepth: string; fluidDepth: string },
+  ) {
+    const sceneDepth = ctx.view(io.sceneDepth);
+    const fluidDepth = ctx.view(io.fluidDepth);
+    return this.#groups.get([particles, params, sceneDepth, fluidDepth], () =>
+      this.#shader.bindGroup("whitewater", { particles, params, sceneDepth, fluidDepth }),
+    );
+  }
+
+  /** Foam patches into `io.thickness`: between the fluid's smoothing and its surface. */
+  addFoam(
+    graph: RenderGraph,
+    world: SceneWorld,
+    particles: { buffer: GPUBuffer; count: number },
+    io: { sceneDepth: string; fluidDepth: string; thickness: string },
+  ) {
+    const t = graph.info(io.thickness);
+    this.#foamParams
+      .setAll({ shape: [0.0, 0.16, 0.12, 0], target: [t.width, t.height, 1 / t.width, 1 / t.height] })
+      .upload(this.device);
+    graph.addPass({
+      name: "Whitewater foam",
+      reads: [io.sceneDepth, io.fluidDepth],
+      writes: [io.thickness],
+      run: (ctx) =>
+        this.#draw(
+          ctx,
+          this.#foam,
+          this.#group(ctx, particles.buffer, this.#foamParams, io),
+          world,
+          io.thickness,
+          particles.count,
+        ),
+    });
+  }
+
+  /** Spray and bubbles over the lit frame, after the fluid surface. */
+  addSpray(
+    graph: RenderGraph,
+    world: SceneWorld,
+    particles: { buffer: GPUBuffer; count: number },
+    io: { sceneDepth: string; fluidDepth: string; target: string },
+  ) {
+    this.#sprayParams
+      .setAll({ shape: [0.03, 0, 0, 0], target: [graph.width, graph.height, 1 / graph.width, 1 / graph.height] })
+      .upload(this.device);
+    graph.addPass({
+      name: "Whitewater spray",
+      reads: [io.sceneDepth, io.fluidDepth],
+      writes: [io.target],
+      run: (ctx) =>
+        this.#draw(
+          ctx,
+          this.#spray,
+          this.#group(ctx, particles.buffer, this.#sprayParams, io),
+          world,
+          io.target,
+          particles.count,
+        ),
     });
   }
 }

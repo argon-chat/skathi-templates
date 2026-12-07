@@ -58,12 +58,14 @@ SprayVarying sprayVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceI
         centre += float3(0.0, phase * (0.6 + seed * 6.0), 0.0) + drift;
         radius = 0.012 * (1.0 - phase * 0.6);
         float3 glow = pow(kelvinToSrgb(1300.0 + 600.0 * hot), float3(2.2));
-        light = glow * look.lava.x * 1.6 * (1.0 - phase) * (1.0 - phase);
+        // An ember lights up only once it has left the melt; inside the flow it would add up to a glare.
+        light = glow * look.lava.x * 1.6 * (1.0 - phase) * (1.0 - phase) * smoothstep(0.04, 0.2, phase);
         alpha = 0.0;
     }
     else
     {
-        if (s.data.w >= fluid.params.size.z)
+        // Water's spray is the whitewater pass's.
+        if (look.grid.w == 0u || s.data.w >= fluid.params.size.z)
             return o;
         radius = s.position.w * (look.grid.w == 0u ? 0.32 : 0.55);
         float3 sunLux = sunIlluminance(f);

@@ -7,7 +7,7 @@ declare const shader: ShaderDescriptor<
     readonly "narrowRangeFilterFragment": { readonly stage: "fragment" };
   },
   {
-    readonly "NarrowRangeFilter": Struct<{ "direction": WgslType; "worldRadius": WgslType; "maxRadius": WgslType; "range": WgslType }, "NarrowRangeFilter">;
+    readonly "NarrowRangeFilter": Struct<{ "direction": WgslType; "worldRadius": WgslType; "maxRadius": WgslType; "range": WgslType; "fitPlane": WgslType }, "NarrowRangeFilter">;
   },
   {
     readonly "narrowRangeFilter": "narrowRangeFilter" | "source";

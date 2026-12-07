@@ -1,9 +1,10 @@
 // A clear-sky model in physical units: single Rayleigh and Mie scattering through a uniform slab
-// atmosphere, with the air mass of Kasten and Young for the path length. Sun illuminance in lux in,
-// sky luminance in cd/m² out. Cheap enough to evaluate per pixel for the sky and for reflections.
+// atmosphere, with the air mass of Kasten and Young for the path length, under a layer of fbm cumulus.
+// Sun illuminance in lux in, sky luminance in cd/m² out. Cheap enough to evaluate per pixel for the sky and for reflections.
 
 module sky;
 
+import sk.noise;
 import "frame.slang";
 
 static const float PI = 3.14159265358979;
@@ -31,6 +32,17 @@ public float3 sunTransmittance(float3 sun, float turbidity)
     return exp(-tau * airMass(sun.y)) * horizon;
 }
 
+/// How much cloud covers direction `dir`: a layer of fbm cumulus on a plane, drifting with time.
+public float cloudCover(float3 dir, float time, float cover)
+{
+    if (dir.y <= 0.0 || cover <= 0.0)
+        return 0.0;
+    float2 q = dir.xz / (dir.y + 0.08) * 1.6 + float2(time * 0.012, time * 0.004);
+    float n = fbm<Perlin>(q, 6.0) * 0.5 + 0.5;
+    float detail = fbm<Perlin>(q * 4.3 + 11.0, 3.0) * 0.12;
+    return smoothstep(1.0 - cover * 0.75, 1.15 - cover * 0.75, n + detail);
+}
+
 /// Sky luminance (cd/m²) seen in direction `dir`, without the sun's disk.
 public float3 skyRadiance(Frame f, float3 dir)
 {
@@ -50,6 +62,16 @@ public float3 skyRadiance(Frame f, float3 dir)
     // Multiple scattering, roughly: a soft dome term that keeps twilight blue and fills the shadow side.
     float3 dome = f.sunLight.rgb * float3(0.0026, 0.0052, 0.0100) * smoothstep(-0.12, 0.25, sun.y) * (1.0 - up * 0.4);
     float3 sky = (sunAtScatter * scatter * 2.1 + dome) * f.sky.y;
+    float cloud = cloudCover(dir, f.eye.w, f.sky.w);
+    if (cloud > 0.0)
+    {
+        // Lit from above and through the edges toward the sun, filled by the sky dome.
+        float3 sunLux = f.sunLight.rgb * sunTransmittance(sun, turbidity);
+        float silver = pow(saturate(cosG), 6.0) * 1.6;
+        float3 lit = sunLux * (0.32 + silver) * max(sun.y + 0.15, 0.05) / PI + dome * 2.6;
+        float haze = smoothstep(0.02, 0.2, dir.y);
+        sky = lerp(sky, lit * f.sky.y, cloud * 0.92 * haze);
+    }
     if (dir.y < 0.0)
     {
         float3 groundLux = f.sunLight.rgb * sunTransmittance(sun, turbidity) * max(sun.y, 0.0) + dome * PI * 2.0;
