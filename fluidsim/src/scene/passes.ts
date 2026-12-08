@@ -39,11 +39,27 @@ export const GBUFFER_FORMATS: readonly GPUTextureFormat[] = [
 
 const colourTargets = (out: GBufferNames) => [out.albedo, out.normals, out.emission, out.occlusion, out.motion];
 
+/** The device feature the wireframe view needs. */
+export const WIREFRAME_FEATURE = "wgpu-polygon-mode-line";
+
+/** A G-buffer pipeline's state for the wireframe view: albedo only, as lines over the frame's depth. */
+const wireframe = {
+  targets: GBUFFER_FORMATS.map((format, i) => (i === 0 ? { format } : null)),
+  depthStencil: {
+    format: "depth32float",
+    depthWriteEnabled: false,
+    depthCompare: "less-equal",
+    depthBias: -1,
+    depthBiasSlopeScale: -1,
+  },
+} as const satisfies { targets: (GPUColorTargetState | null)[]; depthStencil: GPUDepthStencilState };
+
 /** The baked meshes of the land and rocks, culled by chunk against the view: the first opaque pass. */
 export class SceneryPass {
   readonly #pipeline: GPURenderPipeline;
   readonly #depthPipeline: GPURenderPipeline;
   readonly #shadowPipeline: GPURenderPipeline;
+  readonly #wirePipeline: GPURenderPipeline | null;
   /** Triangles drawn last frame, of how many. */
   drawn = { triangles: 0, total: 0 };
 
@@ -85,6 +101,26 @@ export class SceneryPass {
         depthBiasSlopeScale: 2,
       },
     });
+    this.#wirePipeline = device.features.has(WIREFRAME_FEATURE)
+      ? device.createRenderPipeline({
+          label: "scenery wireframe",
+          layout: shader.pipelineLayout,
+          vertex: { module: shader.module, entryPoint: "sceneryVertex", buffers },
+          fragment: { module: shader.module, entryPoint: "sceneryFragment", targets: wireframe.targets },
+          primitive: { topology: "triangle-list", cullMode: "back", frontFace: "ccw", polygonMode: "line" },
+          depthStencil: wireframe.depthStencil,
+        })
+      : null;
+  }
+
+  /** Draws the meshes' edges into an open wireframe pass. */
+  drawWireframe(pass: GPURenderPassEncoder, world: SceneWorld) {
+    if (!this.#wirePipeline) return;
+    pass.setPipeline(this.#wirePipeline);
+    pass.setBindGroup(0, this.frame.group);
+    pass.setBindGroup(1, world.group);
+    const vp = this.frame.viewProj;
+    this.#drawMeshes(pass, world, vp ? frustumPlanes(vp) : null);
   }
 
   #drawMeshes(pass: GPURenderPassEncoder, world: SceneWorld, planes: Float32Array | null, instance = 0) {
@@ -201,6 +237,36 @@ export class OpenSeaPass {
   }
 }
 
+/**
+ * The scenery meshes and the props as lines in their albedo, hidden where the frame's opaque depth is
+ * nearer: a view for the frame debugger, so the graph runs it only while it is shown.
+ */
+export function addWireframe(
+  graph: RenderGraph,
+  world: SceneWorld,
+  meshes: { scenery: SceneryPass; props: PropsPass },
+  io: { depth: string; target: string },
+) {
+  graph.createTexture(io.target, { format: "rgba8unorm-srgb", visual: "color", debugOnly: true });
+  graph.addPass({
+    name: "Wireframe",
+    reads: [io.depth],
+    writes: [io.target],
+    run: (ctx) => {
+      const pass = ctx.encoder.beginRenderPass({
+        label: "wireframe",
+        colorAttachments: wireframe.targets.map((t) =>
+          t ? { view: ctx.view(io.target), loadOp: "clear" as const, storeOp: "store" as const, clearValue: [0.02, 0.02, 0.025, 1] } : null,
+        ),
+        depthStencilAttachment: { view: ctx.view(io.depth), depthLoadOp: "load", depthStoreOp: "store" },
+        ...ctx.timing(),
+      });
+      meshes.scenery.drawWireframe(pass, world);
+      meshes.props.drawWireframe(pass, world);
+      pass.end();
+    },
+  });
+}
 
 interface PropInstanceSet {
   spec: SceneSpec;
@@ -219,6 +285,7 @@ export class PropsPass {
   readonly #shader: LoadedShader<typeof propsShader>;
   readonly #pipeline: GPURenderPipeline;
   readonly #shadowPipeline: GPURenderPipeline;
+  readonly #wirePipeline: GPURenderPipeline | null;
   readonly #mesh: PropMesh;
   readonly #vertices: GPUBuffer;
   readonly #cascades: { texture: GPUTexture; layers: GPUTextureView[] };
@@ -254,6 +321,16 @@ export class PropsPass {
         depthBiasSlopeScale: 2,
       },
     });
+    this.#wirePipeline = device.features.has(WIREFRAME_FEATURE)
+      ? device.createRenderPipeline({
+          label: "props wireframe",
+          layout: this.#shader.pipelineLayout,
+          vertex: { module: this.#shader.module, entryPoint: "propVertex" },
+          fragment: { module: this.#shader.module, entryPoint: "propFragment", targets: wireframe.targets },
+          primitive: { topology: "triangle-list", cullMode: "none", polygonMode: "line" },
+          depthStencil: wireframe.depthStencil,
+        })
+      : null;
     const texture = device.createTexture({
       label: "sun shadow cascades",
       size: [SHADOW_CASCADES.size, SHADOW_CASCADES.size, CASCADE_COUNT],
@@ -385,6 +462,11 @@ export class PropsPass {
     });
   }
 
+  /** Draws the props' edges into an open wireframe pass. */
+  drawWireframe(pass: GPURenderPassEncoder, world: SceneWorld) {
+    if (this.#wirePipeline) this.#draw(pass, this.#wirePipeline, world, this.#instancesFor(world.spec));
+  }
+
   /**
    * The sun's shadow cascades of the scenery meshes and the props: their depth seen from the sun over
    * each slice of the view, which the shadow pass compares against.
@@ -407,7 +489,7 @@ export class PropsPass {
               depthLoadOp: "clear",
               depthStoreOp: "store",
             },
-            ...(cascade === 0 ? ctx.timing() : {}),
+            ...ctx.timing(),
           });
           scenery.drawShadows(pass, world, cascade);
           this.#draw(pass, this.#shadowPipeline, world, instances, cascade);

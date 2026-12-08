@@ -10,7 +10,7 @@ import { TOOLS, type SimControls, type Tool } from "./fluid/simulation";
 import type { Quality } from "./fluid/units";
 import type { Volume } from "./gfx/volume";
 import { formatCount, formatMs } from "./format";
-import { Renderer, type DebugTarget, type ViewSettings } from "./renderer";
+import { Renderer, type DebugTarget, type PassTime, type ViewSettings } from "./renderer";
 import { SCENE_IDS, type SceneId, type SceneSpec } from "./scene/spec";
 import { SCENES } from "./scene/scenes";
 import { hideTip, showTip, tip } from "./tooltip";
@@ -51,6 +51,8 @@ const open = ref<"" | "debugger" | "shortcuts">("");
 const panel = ref(true);
 const tab = ref<SettingsTab>("fluid");
 const debugTargets = shallowRef<readonly DebugTarget[]>([]);
+const passTimes = shallowRef<readonly PassTime[]>([]);
+const timed = ref(false);
 const hdrAvailable = ref(false);
 const hdrPeak = ref(1);
 const rayTracing = shallowRef({ available: false, reason: "" });
@@ -211,6 +213,7 @@ function tick(now: number) {
     stats.capacity = s.capacity;
     stats.passes = passes.slice(0, 18);
     debugTargets.value = r.debugTargets;
+    if (open.value === "debugger") passTimes.value = r.passTimes;
     statsAt = now;
     frames = 0;
   }
@@ -332,6 +335,7 @@ onMounted(async () => {
   try {
     renderer = await Renderer.create(c);
     rayTracing.value = renderer.rayTracing;
+    timed.value = renderer.timer.enabled;
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
     return;
@@ -543,6 +547,8 @@ onBeforeUnmount(() => {
         :targets="debugTargets"
         :selected="view.debugTarget"
         :mip="view.debugMip"
+        :passes="passTimes"
+        :timed="timed"
         @select="selectDebug"
         @mip="view.debugMip = $event"
       />

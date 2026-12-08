@@ -21,6 +21,8 @@ export interface TextureDesc {
   usage?: number;
   /** Shown in the frame debugger when set. */
   visual?: Visual;
+  /** Made only to be looked at: listed in the frame debugger although no pass reads it. */
+  debugOnly?: boolean;
 }
 
 export type Timing = { timestampWrites?: GPURenderPassTimestampWrites };
@@ -179,10 +181,10 @@ export class RenderGraph {
   debuggable(): GraphTexture[] {
     const seen: GraphTexture[] = [];
     for (const p of this.#compiled) {
-      if (p.culled) continue;
       for (const w of p.writes) {
         const t = this.#textures.get(w);
-        if (t?.desc.visual && !seen.includes(t)) seen.push(t);
+        if (!t?.desc.visual || (p.culled && !t.desc.debugOnly)) continue;
+        if (!seen.includes(t)) seen.push(t);
       }
     }
     return seen;

@@ -28,7 +28,15 @@ import { Simulation, WHITEWATER, type SimControls } from "./fluid/simulation";
 import { gridSize, QUALITY, type Quality } from "./fluid/units";
 import { SceneBaker } from "./scene/baker";
 import type { BakeProgress } from "./scene/bake-protocol";
-import { LightingPass, OpenSeaPass, PropsPass, SceneryPass, ShadowPass } from "./scene/passes";
+import {
+  addWireframe,
+  LightingPass,
+  OpenSeaPass,
+  PropsPass,
+  SceneryPass,
+  ShadowPass,
+  WIREFRAME_FEATURE,
+} from "./scene/passes";
 import { SCENES } from "./scene/scenes";
 import { MAX_OBSTACLES, type SceneId, type SceneSpec } from "./scene/spec";
 import { SceneWorld } from "./scene/world";
@@ -73,6 +81,12 @@ export interface DebugTarget {
   name: string;
   visual: Visual;
   mips: number;
+}
+
+export interface PassTime {
+  name: string;
+  /** Null for a pass the timer does not see, or before any frame has come back. */
+  ms: number | null;
 }
 
 export interface FrameStats {
@@ -188,6 +202,7 @@ export class Renderer {
         "float32-filterable",
         ...(adapter.features.has("timestamp-query") ? ["timestamp-query" as const] : []),
         ...(rays.ok ? RAY_QUERY_FEATURES : []),
+        ...(adapter.features.has(WIREFRAME_FEATURE) ? [WIREFRAME_FEATURE] : []),
       ],
       requiredLimits: {
         maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
@@ -368,6 +383,9 @@ export class Renderer {
     this.#scenery.add(g, world, names);
     this.#props.add(g, world, names);
     this.#openSea.add(g, world, names);
+    if (this.device.features.has(WIREFRAME_FEATURE)) {
+      addWireframe(g, world, { scenery: this.#scenery, props: this.#props }, { depth: names.depth, target: "Wireframe" });
+    }
     const sunRays = traced && rt.shadows ? traced : null;
     if (sunRays) {
       sunRays.addSunVisibility(
@@ -507,6 +525,12 @@ export class Renderer {
   /** The order the last frame ran its passes in, with the culled ones marked. */
   get passes() {
     return this.#graph.passes;
+  }
+
+  /** The passes the last frame ran, in order, each with its GPU time from the newest frame that came back. */
+  get passTimes(): PassTime[] {
+    const ms = new Map((this.timer.last?.passes ?? []).map((p) => [p.label, p.ms]));
+    return this.#graph.passes.filter((p) => !p.culled).map((p) => ({ name: p.name, ms: ms.get(p.name) ?? null }));
   }
 
   #clear(texture: GPUTexture) {
