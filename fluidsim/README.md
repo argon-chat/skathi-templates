@@ -23,8 +23,8 @@ bun test
 | `test/`           | Unit tests for the graph, pool, pacer, bake format, meshing, exposure, seeding, scenes, props.              |
 
 The renderer needs `float32-filterable` (the scene's height field is an `r32float` texture sampled with a
-linear filter). Ray tracing needs `wgpu-ray-query`, which on Windows means shader model 6.5:
-`"windows": { "shaderModel": "6.5" }` in `sk.config.json`. The wireframe view needs `wgpu-polygon-mode-line`.
+linear filter). Ray tracing needs `wgpu-ray-query`, which on Windows means shader model 6.5: the app's
+`sk.config.json` asks for it with `"windows": { "shaderModel": "6.5" }`. The wireframe view needs `wgpu-polygon-mode-line`.
 Each shader set that needs a feature says so with `[SkFeature]`, so a device without it never loads it.
 
 ## The simulation
