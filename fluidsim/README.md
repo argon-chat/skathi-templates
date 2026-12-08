@@ -2,7 +2,8 @@
 
 A 3D fluid sandbox: water breaking into a rocky cove, a pour of glossy slime, and lava flowing down a
 channel, all simulated and rendered on the GPU. Pour, stir, pull, drain and drop obstacles into the fluid,
-change its material while it runs, and step through the frame in the frame debugger.
+change its material while it runs, trace the sun, the sky's occlusion and the water's reflections with ray
+queries where the GPU has them, and step through the frame in the frame debugger.
 
 ```bash
 bun install
@@ -12,14 +13,19 @@ bun test
 
 ## Layout
 
-| Folder            | What it holds                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------- |
-| `src/gfx/`        | The app-agnostic renderer: graph, pool, sky, IBL, shadows, meshing, SSFR, GTAO, TAA, exposure.    |
-| `src/fluid/`      | The MLS-MPM simulation and the fluid's own passes (surface, spray, whitewater, pick).             |
-| `src/scene/`      | Scene specs, the procedural terrain and props, the scenery passes, the bake worker and its cache. |
-| `src/components/` | The editor UI: settings panel, Volume panel, frame debugger.                                      |
-| `shaders/`        | The `hdr-canvas` effect that unpacks HDR light from the canvas into the window's HDR target.      |
-| `test/`           | Unit tests for the graph, pool, pacer, bake format, meshing, exposure, seeding, scenes, props.    |
+| Folder            | What it holds                                                                                               |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `src/gfx/`        | The app-agnostic renderer: graph, pool, sky, IBL, shadows, ray tracing, meshing, SSFR, GTAO, TAA, exposure. |
+| `src/fluid/`      | The MLS-MPM simulation and the fluid's own passes (surface, spray, whitewater, pick).                       |
+| `src/scene/`      | Scene specs, the procedural terrain and props, the scenery passes, the bake worker and its cache.           |
+| `src/components/` | The editor UI: settings panel, Volume panel, frame debugger.                                                |
+| `shaders/`        | The `hdr-canvas` effect that unpacks HDR light from the canvas into the window's HDR target.                |
+| `test/`           | Unit tests for the graph, pool, pacer, bake format, meshing, exposure, seeding, scenes, props.              |
+
+The renderer needs `float32-filterable` (the scene's height field is an `r32float` texture sampled with a
+linear filter). Ray tracing needs `wgpu-ray-query`, which on Windows means shader model 6.5:
+`"windows": { "shaderModel": "6.5" }` in `sk.config.json`. The wireframe view needs `wgpu-polygon-mode-line`.
+Each shader set that needs a feature says so with `[SkFeature]`, so a device without it never loads it.
 
 ## The simulation
 
@@ -33,8 +39,8 @@ temperature so its crust stiffens as it cools. Collisions are against the scene'
 which the grid update samples per node. Neighbour search is the grid itself, so cost is linear in particles
 with no sorting.
 
-Each substep is `clearGrid`, `p2gMass` and `p2gForce` (mass, momentum and stress, as an integer fixed-point
-scatter because WGSL has no float atomics), `updateGrid` (gravity, tools, wave paddle, SDF collisions with friction), `g2p` (new
+Each substep is `clearGrid`, `p2gMass` and `p2gForce` (mass, momentum and stress, scattered in fixed point
+into `Atomic<int>` grid fields because WGSL has no float atomics), `updateGrid` (gravity, tools, wave paddle, SDF collisions with friction), `g2p` (new
 velocity, affine matrix, deformation gradient with yield, temperature), then `emit` for pours and vents.
 
 The explicit step goes unstable once viscosity damps a velocity difference by more than about a third per
@@ -61,7 +67,9 @@ The renderer follows HDRP's order: opaque G-buffer, lighting, sky, the colour py
 transparents that read it, then volumetrics and post. Each pass is a class with a short header and one
 shader; `src/renderer.ts` declares them on a `RenderGraph` with what each reads and writes, and the graph
 culls what nobody reads and recycles transient textures once their last reader has run. Every target below
-can be shown on its own with the frame debugger (the layers button in the title bar, or `F`).
+can be shown on its own with the frame debugger (the layers button in the title bar, or `F`). With
+**Ray tracing** on, three passes trace rays in place of the cascades, GTAO and the fluid's screen-space
+reflections (see [Ray tracing](#ray-tracing)).
 
 1. **Fluid simulation** (`fluid/simulation.ts`, `mpm.slang`): the substeps above, then the splats (position,
    radius, foam, temperature, speed, density and velocity).
@@ -86,14 +94,17 @@ can be shown on its own with the frame debugger (the layers button in the title 
    centimetres out to the horizon, drawn only where a flood fill from the world's border says the sea
    reaches, and easing to the simulated water's level where they meet it.
 6. **Sun shadow cascades**: four 2048² cascades of the meshes and props, each a bounding sphere of its
-   slice of the view snapped to its texels so shadows do not crawl as the camera moves.
+   slice of the view snapped to its texels so shadows do not crawl as the camera moves. With ray tracing,
+   **Ray-traced sun visibility** runs here instead.
 7. **Sun shadows** (`shadows.slang`): the cascades filtered with percentage-closer soft shadows (a blocker
    search sets the penumbra from the sun's size, a rotated Vogel disc filters it) with a slope-scaled bias
    per tap and a blend between cascades, the opaque fluid's shadow marched through its height field, and
-   contact shadows marched through the depth buffer.
+   contact shadows marched through the depth buffer. With ray tracing, the traced visibility replaces the
+   cascades and the contact shadows; the fluid's shadow stays.
 8. **Ambient occlusion** and **blur** (`gfx/ao.ts`, `ao.slang`, `ao-blur.slang`): GTAO (Jimenez et al.
    2016), three slices of eight steps a side, turned every frame, returning a bent normal, then a
-   depth-aware blur.
+   depth-aware blur. With ray tracing, **Ray-traced ambient occlusion** writes the same bent normal and
+   visibility, and the same blur follows.
 9. **Deferred lighting** (`lighting.slang`): GGX specular and Lambert diffuse under the sun, which reaches
    the ground through the transmittance LUT; the sky as split-sum image-based light (prefiltered cube and
    BRDF LUT) with Lagarde's specular occlusion and a horizon fade; diffuse sky from the SH probe along the
@@ -109,12 +120,14 @@ can be shown on its own with the frame debugger (the layers button in the title 
     sphere impostors into a depth target, and additively at full resolution into thickness and a flow
     target (velocity weighted by thickness); lone particles shrink so they don't show as balls. A
     narrow-range filter smooths the depth, later rounds against the plane along the local slope so grazing
-    water doesn't break into terraces.
+    water doesn't break into terraces. With ray tracing, **Ray-traced reflections** follows, tracing the
+    surface's reflections from the smoothed depth.
 13. **Whitewater foam** (`whitewater.slang`): foam particles splat into the thickness target's foam channel.
 14. **Fluid surface** (`fluid/passes.ts`, `composite.slang`): the refractive transparent. Normals come from
     the smoothed depth; ripples and finer capillary waves ride on it through a two-phase flow map, and the
     capillaries calm where the water runs fast. Water refracts the pyramid, absorbs by Beer-Lambert,
-    scatters cyan in the shallows, reflects the scene and sky by Fresnel and glints in the sun. Foam is
+    scatters cyan in the shallows, reflects the scene (marched in screen space, or the traced hits) and sky
+    by Fresnel and glints in the sun. Foam is
     lace and patches carried by the same flow map, thickening with the particles' churn. Slime is a cloudy
     body with bubbles and two specular lobes; lava emits by a blackbody ramp under a crust of plates.
 15. **Spray and embers** (`spray.slang`) and **Whitewater spray** (`whitewater.slang`): droplets, embers and
@@ -131,24 +144,77 @@ can be shown on its own with the frame debugger (the layers button in the title 
     **Uber post** (bloom composite, grading, vignette, ACES, AgX or neutral tonemapping) and **Final**
     (film grain, dither, sRGB or HDR encode).
 
-GPU time per pass, high quality at 1440 × 900 on a desktop GPU, averaged over ten seconds:
+GPU time per pass without ray tracing, high quality at 1440 × 900 on a desktop GPU, averaged over ten
+seconds:
 
 | Pass                          | Water   | Slime   | Lava    |
 | ----------------------------- | ------- | ------- | ------- |
-| Fluid simulation              | 4.48 ms | 2.65 ms | 2.49 ms |
-| G-buffer (scenery meshes)     | 0.99 ms | 0.81 ms | 1.09 ms |
-| Ambient occlusion + blur      | 0.64 ms | 0.65 ms | 0.65 ms |
-| Fluid depth + thickness       | 1.02 ms | 1.03 ms | 0.51 ms |
-| Fluid smoothing               | 0.33 ms | 0.51 ms | 0.11 ms |
-| Fluid surface                 | 0.50 ms | 0.27 ms | 0.18 ms |
-| Whitewater foam + spray       | 0.41 ms | –       | –       |
-| Sun shadow cascades + shadows | 0.40 ms | 0.30 ms | 0.60 ms |
-| Deferred lighting             | 0.21 ms | 0.19 ms | 0.18 ms |
-| Props                         | 0.14 ms | 0.03 ms | 0.43 ms |
-| Exposure histogram            | 0.08 ms | 0.07 ms | 0.09 ms |
-| Whole frame                   | 11.4 ms | 8.5 ms  | 8.8 ms  |
+| Fluid simulation              | 3.45 ms | 1.34 ms | 1.53 ms |
+| G-buffer (scenery meshes)     | 1.15 ms | 1.02 ms | 1.31 ms |
+| Sun shadow cascades + shadows | 1.06 ms | 0.75 ms | 1.17 ms |
+| Ambient occlusion + blur      | 0.70 ms | 0.70 ms | 0.82 ms |
+| Fluid depth + thickness       | 1.03 ms | 0.88 ms | 0.35 ms |
+| Fluid smoothing               | 0.29 ms | 0.33 ms | 0.13 ms |
+| Fluid surface                 | 0.55 ms | 0.36 ms | 0.20 ms |
+| Whitewater foam + spray       | 0.43 ms | –       | –       |
+| Deferred lighting             | 0.24 ms | 0.21 ms | 0.19 ms |
+| Props                         | 0.16 ms | 0.03 ms | 0.47 ms |
+| Exposure histogram            | 0.09 ms | 0.11 ms | 0.09 ms |
+| First pass to last            | 9.9 ms  | 6.3 ms  | 6.9 ms  |
 
 The sky's LUTs, cube and SH run only on the frame the sky changes.
+
+### Ray tracing
+
+On a GPU with ray queries, the **Ray tracing** switch in the settings panel's Fluid tab traces
+the scene where the frame otherwise estimates it: sun shadows, ambient occlusion and the scenery in the
+liquid's reflections, each with a switch of its own. Without ray queries the switch is disabled with the
+reason under it, and the frame keeps the cascades, GTAO and screen-space reflections.
+
+`gfx/raytracing.ts` keeps one bottom-level acceleration structure (BLAS) per mesh and one top-level
+structure (TLAS) that places them, which is what the shaders bind as a `RaytracingAccelerationStructure`.
+The near and far scenery meshes go in straight from their vertex and index buffers. The props are posed
+in the world first: a compute pass (`prop-pose.slang`) places every instance with the same code the props
+pass draws with (`prop-shape.slang`), at rest. The structures are built in an **Acceleration structures**
+pass on the first frame after a scene loads and not again until the next load, since nothing in them
+moves: about 2.2 million triangles for water, 1.6 million for slime and 2.4 million for lava. The fluid is
+not in them; its shadow is still marched through its height field.
+
+The passes are in `gfx/shaders/traced/`, each a shader set marked `[SkFeature("wgpu-ray-query")]` that
+traces with an inline `RayQuery` from a full-screen pass:
+
+- **Ray-traced sun visibility** (`sun-visibility.slang`): two rays a pixel toward points spread over the
+  sun's disc, each stopping at the first hit, so the penumbra widens with the distance to the caster. Where
+  the sun grazes a surface, the rays start about a facet's length out, so the meshes' flat facets do not
+  shadow their neighbours in a sawtooth.
+- **Ray-traced ambient occlusion** (`occlusion.slang`): four cosine-weighted rays a pixel within the AO
+  radius, which grows with the distance from the camera; a ray that hits occludes more the closer the
+  hit, and the open rays average into the bent normal GTAO would return. Unlike GTAO it sees what the
+  screen does not, such as the underside of an overhang or a rock behind a palm.
+- **Ray-traced reflections** (`reflections.slang`): after the fluid's depth is smoothed, a ray from each
+  pixel of the surface along its reflection finds the scenery it hits, and writes the distance, the hit's
+  normal and whether the sun reaches it. **Fluid surface** reads the lit frame at the hit where the hit is
+  on screen and unhidden; elsewhere it lights the hit itself with the sun and the sky probe, so rocks
+  behind the camera still show in the water.
+
+The rays turn every frame and temporal anti-aliasing averages them. GPU time of the passes each mode
+runs, in the same conditions as the table above:
+
+| Passes                                                       | Water   | Slime   | Lava    |
+| ------------------------------------------------------------ | ------- | ------- | ------- |
+| Cascades, sun shadows, GTAO, blur                            | 1.76 ms | 1.45 ms | 1.99 ms |
+| Traced sun, sun shadows, traced AO, blur, traced reflections | 1.62 ms | 1.30 ms | 1.56 ms |
+| The frame without the simulation, ray tracing off            | 6.5 ms  | 5.0 ms  | 5.4 ms  |
+| The frame without the simulation, ray tracing on             | 6.3 ms  | 4.9 ms  | 5.0 ms  |
+
+### Frame debugger
+
+The layers button in the title bar (or `F`) opens the frame debugger. On the left is every texture the
+frame writes, in order; picking one shows it instead of the final image, and the graph then runs only the
+passes it depends on. On the right is every pass the frame runs, with its GPU time from timestamp queries
+and a bar against the slowest. **Wireframe** draws the scenery meshes and the props as lines
+(`polygonMode: "line"`) in their albedo, hidden behind the frame's opaque depth; it is made only for the
+debugger, so it runs only while it is shown.
 
 ### Volume
 
@@ -167,7 +233,7 @@ window's HDR target. On SDR, the tonemapper maps the same frame to display white
 - No screen-space global illumination: indirect light is the SH sky probe through the bent normal,
   multi-bounce occlusion and a bounce term from the sunlit ground.
 - One global sky probe and cube, no probe volume or local reflection probes; screen-space reflections fill
-  in what the sky cube cannot see.
+  in what the sky cube cannot see, and with ray tracing the liquid's reflections are traced instead.
 - The aerial perspective comes from the sky-view LUT scaled by the air's optical depth, not a froxel
   volume, so there are no volumetric shafts beyond the god-rays post effect.
 - TAA reprojects from depth; swaying leaves and the fluid lean on colour clipping.
@@ -216,4 +282,5 @@ panel has **Rebake scene** and **Clear cache**.
 | F, Shift + F                | Next and previous debug view             |
 | H                           | HDR output                               |
 
-The perf button in the title bar shows each pass's GPU time, measured with timestamp queries.
+The perf button in the title bar shows the slowest passes' GPU time; the frame debugger lists them all in
+frame order.
