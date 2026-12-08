@@ -53,6 +53,7 @@ const tab = ref<SettingsTab>("fluid");
 const debugTargets = shallowRef<readonly DebugTarget[]>([]);
 const hdrAvailable = ref(false);
 const hdrPeak = ref(1);
+const rayTracing = shallowRef({ available: false, reason: "" });
 const stats = reactive({
   fps: 0,
   frameMs: 0,
@@ -82,6 +83,7 @@ const controls = reactive<SimControls>({
 
 const view = reactive<ViewSettings>({
   renderScale: 1,
+  rayTracing: { enabled: false, shadows: true, occlusion: true, reflections: true },
   surface: { radiusScale: 1.15, thicknessScale: 1, sprayDensity: 0.3, smoothing: 0.065, range: 0.1, iterations: 2 },
   refraction: 1,
   reflections: 0.6,
@@ -329,6 +331,7 @@ onMounted(async () => {
   if (!c) return;
   try {
     renderer = await Renderer.create(c);
+    rayTracing.value = renderer.rayTracing;
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
     return;
@@ -576,6 +579,7 @@ onBeforeUnmount(() => {
           :quality="quality"
           :cache-bytes="cacheBytes"
           :loading="loading"
+          :ray-tracing="rayTracing"
           @tab="tab = $event"
           @quality="setQuality"
           @rebake="rebake"

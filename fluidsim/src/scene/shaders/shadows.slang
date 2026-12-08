@@ -4,7 +4,8 @@
 // shadows: a blocker search sets the penumbra from the sun's size and the gap to the blocker, then a
 // rotated Vogel disc filters it, which TAA smooths over frames. Slime and lava, which are opaque but in
 // no shadow map, shade the ground through the fluid height field, and a short march through the depth
-// buffer adds HDRP's contact shadows.
+// buffer adds HDRP's contact shadows. With ray tracing on, the ray-traced sun visibility takes the place
+// of the cascades and the contact shadows (`gfx/raytracing.ts`); the fluid's shadow stays.
 
 import sk.gpu;
 import sk.gpu.pack;
@@ -17,6 +18,10 @@ struct SunShadows : IFullscreenPass
     [SkUnfilterable] Texture2D<float4> normals;
     /// The scenery's and the props' depth seen from the sun, one layer per cascade (`Frame.cascades`).
     [SkUnfilterable] Texture2DArray<float> sunMap;
+    /// The ray-traced sun visibility, read where `options.x` is 1.
+    [SkUnfilterable] Texture2D<float> traced;
+    /// x: 1 to take the sun's visibility from `traced` instead of the cascades.
+    float4 options;
 
     [SkFeature("float32-filterable")]
     float4 shade(PassInput input)
@@ -55,11 +60,14 @@ struct SunShadows : IFullscreenPass
         float dist = viewDepth(f, z);
         float2 noise = input.px + 5.588238 * float(uint(f.exposure.z) % 16u);
         float angle = 6.2831853 * frac(52.9829189 * frac(dot(noise, float2(0.06711056, 0.00583715))));
+        bool rays = options.x > 0.5;
         float lit = 1.0;
         float start = 0.0;
         float facing = foliage ? 1.0 : saturate(dot(n, sun));
         float slope = min(sqrt(max(1.0 - facing * facing, 0.0)) / max(facing, 1e-3), 8.0);
-        for (uint c = 0u; c < 4u; c++)
+        if (rays)
+            lit = traced.Load(px);
+        for (uint c = 0u; c < 4u && !rays; c++)
         {
             float end = f.cascadeSplits[c];
             if (dist < end)
@@ -89,7 +97,7 @@ struct SunShadows : IFullscreenPass
                     break;
             }
         }
-        if (lit > 0.0 && dist < 30.0)
+        if (lit > 0.0 && dist < 30.0 && !rays)
             lit *= contactShadow(f, p + n * 0.02, sun, input.px);
         return float4(lit);
     }

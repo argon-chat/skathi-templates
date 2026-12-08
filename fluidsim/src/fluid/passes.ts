@@ -16,6 +16,8 @@ import type { SceneWorld } from "../scene/world";
 export class FluidSurfacePass {
   readonly #pass: PassOf<typeof compositeShader>;
   readonly #data = compositeShader.structs.Surface.writer();
+  /** Stands in for the ray-traced reflection hits when there are none. */
+  readonly #noHits: GPUTextureView;
 
   constructor(
     private readonly device: GPUDevice,
@@ -26,6 +28,9 @@ export class FluidSurfacePass {
       vertex: { module: shader.module, entryPoint: "cover" },
       fragment: { module: shader.module, entryPoint: "shadeSurface" },
     });
+    this.#noHits = device
+      .createTexture({ label: "no reflection hits", size: [1, 1], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING })
+      .createView();
   }
 
   add(
@@ -37,17 +42,20 @@ export class FluidSurfacePass {
       flow: string;
       pyramid: string;
       sceneDepth: string;
+      /** The ray-traced reflection hits, or null for screen-space reflections. */
+      tracedHits: string | null;
       target: string;
       medium: GPUBuffer;
     },
     options: { reflections: number; refraction: number },
   ) {
+    const hits = io.tracedHits;
     this.#data
-      .set("options", [graph.info(io.pyramid).mips, options.refraction, options.reflections, 0])
+      .set("options", [graph.info(io.pyramid).mips, options.refraction, options.reflections, hits ? 1 : 0])
       .upload(this.device);
     graph.addPass({
       name: "Fluid surface",
-      reads: [io.depth, io.thickness, io.flow, io.pyramid, io.sceneDepth],
+      reads: [io.depth, io.thickness, io.flow, io.pyramid, io.sceneDepth, ...(hits ? [hits] : [])],
       writes: [io.target],
       run: (ctx) => {
         const views = {
@@ -56,6 +64,7 @@ export class FluidSurfacePass {
           flow: ctx.view(io.flow),
           pyramid: ctx.view(io.pyramid),
           sceneDepth: ctx.view(io.sceneDepth),
+          tracedHits: hits ? ctx.view(hits) : this.#noHits,
         };
         const group = this.#pass.groups.get([...Object.values(views), io.medium], () =>
           this.#pass.shader.bindGroup("surface", {

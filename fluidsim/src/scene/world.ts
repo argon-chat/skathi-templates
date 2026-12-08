@@ -2,7 +2,8 @@ import { loadShader } from "skathi:gpu";
 import sceneryShader from "./shaders/scenery.slang";
 import { samplers } from "../gfx/fullscreen";
 import type { Vec3 } from "../gfx/math";
-import { decodeMesh, type MeshChunk } from "../gfx/mesh/packed";
+import { decodeMesh, VERTEX_BYTES, type MeshChunk } from "../gfx/mesh/packed";
+import { blasInputUsage, type TracedMesh } from "../gfx/raytracing";
 import { chainTexels } from "../gfx/texture-mips";
 import { uploadVolume } from "../gfx/textures";
 import type { BakeResult, MeshBytes } from "./bake-protocol";
@@ -21,19 +22,35 @@ export class SceneMesh {
   readonly chunks: MeshChunk[];
   readonly triangles: number;
   readonly bytes: number;
+  readonly #label: string;
+  readonly #vertexCount: number;
 
   constructor(device: GPUDevice, mesh: MeshBytes, label: string) {
+    this.#label = label;
+    const traced = blasInputUsage(device);
     const m = decodeMesh(mesh.size, new Uint8Array(mesh.bytes));
     const buffer = (data: Uint8Array | Uint32Array, usage: number, what: string) => {
       const b = device.createBuffer({ label: `${label} ${what}`, size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage });
       if (data.byteLength > 0) device.queue.writeBuffer(b, 0, data);
       return b;
     };
-    this.vertices = buffer(m.vertices, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, "vertices");
-    this.indices = buffer(m.indices, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST, "indices");
+    this.vertices = buffer(m.vertices, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | traced, "vertices");
+    this.indices = buffer(m.indices, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | traced, "indices");
     this.chunks = m.chunks;
+    this.#vertexCount = m.vertices.byteLength / VERTEX_BYTES;
     this.triangles = m.indices.length / 3;
     this.bytes = m.vertices.byteLength + m.indices.byteLength;
+  }
+
+  /** The mesh for a BLAS: the position at the start of each vertex, and the same indices the passes draw. */
+  get traced(): TracedMesh {
+    return {
+      label: this.#label,
+      vertices: this.vertices,
+      vertexStride: VERTEX_BYTES,
+      vertexCount: this.#vertexCount,
+      indices: { buffer: this.indices, count: this.triangles * 3 },
+    };
   }
 
   destroy() {

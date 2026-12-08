@@ -16,7 +16,7 @@ declare const shader: ShaderDescriptor<
   {
     readonly "frame": "view" | "ambient" | "skyTables" | "skyView" | "environment" | "skySampler";
     readonly "world": "shape" | "look" | "sdf" | "heights" | "sea" | "linear" | "columns" | "surfaceColour" | "surfaceDetail" | "surfaceSampler";
-    readonly "surface": "surface" | "fluidDepth" | "thickness" | "flow" | "pyramid" | "sceneDepth" | "medium" | "linear";
+    readonly "surface": "surface" | "fluidDepth" | "thickness" | "flow" | "pyramid" | "sceneDepth" | "medium" | "linear" | "tracedHits";
   },
   null,
   {

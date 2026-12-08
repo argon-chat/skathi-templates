@@ -13,6 +13,7 @@
 
 import sk.gpu;
 import sk.gpu.fullscreen;
+import sk.gpu.pack;
 import sk.noise;
 import "../../gfx/shaders/frame.slang";
 import "../../gfx/shaders/sky.slang";
@@ -61,7 +62,10 @@ struct Surface
     [SkUnfilterable] Texture2D<float> sceneDepth;
     StructuredBuffer<float4> medium;
     SamplerState linear;
-    /// x: pyramid mip count, y: refraction strength, z: reflection of the scene, w: 0.
+    /// Where ray-traced reflections hit the scenery (`gfx/shaders/traced/reflections.slang`), read where
+    /// `options.w` is 1.
+    [SkUnfilterable] Texture2D<float4> tracedHits;
+    /// x: pyramid mip count, y: refraction strength, z: reflection of the scene, w: 1 with ray-traced reflections.
     float4 options;
 };
 
@@ -139,13 +143,40 @@ float3 behind(Frame f, float2 uv, float mip)
     return surface.pyramid.SampleLevel(surface.linear, saturate(uv), mip).rgb;
 }
 
-/// What a ray reflected off the surface sees: the rocks where a few screen-space steps find them,
-/// the sky elsewhere.
-float3 reflection(Frame f, float3 p, float3 r)
+/// What the ray-traced reflection at pixel `ip` hit, seen along `r` from `p`: the lit frame where the hit
+/// is on screen and nothing hides it, else the hit lit here by the sun and sky from its normal, with the
+/// scene's rock as its colour. The rays left along the smoothed surface's normal; `r` adds the ripples,
+/// so the hit's distance is reused along it.
+float3 tracedReflection(Frame f, float3 p, float3 r, int2 ip, float3 sky)
+{
+    float4 hit = surface.tracedHits.Load(int3(ip, 0));
+    if (hit.x < 0.0)
+        return sky;
+    float3 n = decodeOctahedral(hit.yz);
+    float3 lux = sunIlluminance(frame) * saturate(dot(n, f.sunDir.xyz)) * hit.w + ambientIrradiance(frame.ambient, n);
+    float3 lit = world.look.rock.rgb / PI * lux * f.exposure.x;
+    float3 q = p + r * hit.x;
+    float4 clip = clipOf(f, q);
+    if (clip.w > 0.0)
+    {
+        float2 uv = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+        float edge = smoothstep(0.0, 0.05, min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)));
+        float far = length(q - f.eye.xyz);
+        if (edge > 0.0 && abs(sceneDistanceAt(f, uv) - far) < 0.1 + far * 0.03)
+            lit = lerp(lit, behind(f, uv, 1.0), edge);
+    }
+    return lerp(sky, lit, surface.options.z);
+}
+
+/// What a ray reflected off the surface at pixel `ip` sees: the scenery the ray-traced reflections hit,
+/// or without them the rocks where a few screen-space steps find them; the sky elsewhere.
+float3 reflection(Frame f, float3 p, float3 r, int2 ip)
 {
     float3 sky = skyRadiance(frame, normalize(float3(r.x, max(r.y, 0.01), r.z))) * f.exposure.x;
     if (surface.options.z <= 0.0)
         return sky;
+    if (surface.options.w > 0.5)
+        return tracedReflection(f, p, r, ip, sky);
     float t = 0.15;
     for (int i = 0; i < 14; i++)
     {
@@ -270,7 +301,7 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
         float rough = lerp(0.3, 0.75, crust);
         float3 lit = crustAlbedo / PI * (sunLux * saturate(dot(n, l)) * shadow + skyLux)
             + sunLux * ggx(n, toEye, l, rough) * fresnel(dot(n, toEye), 0.04) * shadow
-            + reflection(f, p, reflect(-toEye, n)) / f.exposure.x * fresnel(nv, 0.04) * (1.0 - crust) * 0.12;
+            + reflection(f, p, reflect(-toEye, n), ip) / f.exposure.x * fresnel(nv, 0.04) * (1.0 - crust) * 0.12;
         colour = lit * f.exposure.x + emission * f.exposure.x;
         return float4(colour * coverage, coverage);
     }
@@ -298,7 +329,7 @@ float4 shadeSurface(FullscreenVarying v) : SV_Target
 
     float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
     float fr = fresnel(nv, f0);
-    float3 refl = reflection(f, p + n * 0.02, reflect(-toEye, n));
+    float3 refl = reflection(f, p + n * 0.02, reflect(-toEye, n), ip);
     float rough = look.water.w;
     float3 glint = sunLux * ggx(n, toEye, l, rough) * fresnel(dot(normalize(toEye + l), toEye), f0) * shadow;
 

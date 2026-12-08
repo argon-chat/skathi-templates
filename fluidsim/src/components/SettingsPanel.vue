@@ -22,6 +22,8 @@ const props = defineProps<{
   quality: Quality;
   cacheBytes: number;
   loading: boolean;
+  /** Whether the GPU traces rays, and why not when it does not. */
+  rayTracing: { available: boolean; reason: string };
 }>();
 const emit = defineEmits<{ tab: [SettingsTab]; quality: [Quality]; rebake: []; clearCache: [] }>();
 
@@ -117,6 +119,13 @@ const ssfrFields: ParamSchema[] = [
   n("sprayDensity", "Spray below density", 0, 1),
 ];
 
+const rayToggle = t("enabled", "Ray tracing");
+const rayEffects: ParamSchema[] = [
+  t("shadows", "Sun shadows"),
+  t("occlusion", "Ambient occlusion"),
+  t("reflections", "Reflections in the fluid"),
+];
+
 const QUALITIES = Object.keys(QUALITY) as Quality[];
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: "fluid", label: "Fluid" },
@@ -155,6 +164,20 @@ const TABS: { id: SettingsTab; label: string }[] = [
           {{ q }}
         </button>
       </div>
+      <p class="heading">Ray tracing</p>
+      <template v-if="rayTracing.available">
+        <Field :target="view.rayTracing" :field="rayToggle" />
+        <template v-if="view.rayTracing.enabled">
+          <Field v-for="f in rayEffects" :key="f.key" :target="view.rayTracing" :field="f" />
+        </template>
+      </template>
+      <template v-else>
+        <button class="switch-row" role="switch" aria-checked="false" disabled>
+          <span>Ray tracing</span>
+          <i class="switch" />
+        </button>
+        <p class="note">{{ rayTracing.reason }}</p>
+      </template>
       <p class="heading">Solver</p>
       <Field v-for="f in solver" :key="f.key" :target="controls" :field="f" />
       <p class="heading">Material</p>
@@ -207,6 +230,14 @@ const TABS: { id: SettingsTab; label: string }[] = [
   justify-content: center;
   background: #ffffff10;
   border-radius: 10px;
+}
+.switch-row:disabled {
+  opacity: 0.45;
+}
+.note {
+  margin: 0 4px;
+  font-size: 11px;
+  color: #f2f2f480;
 }
 .heading:first-child {
   margin-top: 2px;

@@ -5,6 +5,7 @@
 import { loadShader, type LoadedShader } from "skathi:gpu";
 import openSeaShader from "./shaders/open-sea.slang";
 import lightingShader from "./shaders/lighting.slang";
+import poseShader from "./shaders/prop-pose.slang";
 import propsShader from "./shaders/props.slang";
 import sceneryShader from "./shaders/scenery.slang";
 import shadowShader from "./shaders/shadows.slang";
@@ -13,6 +14,7 @@ import { SHADOW_CASCADES, type FrameConstants } from "../gfx/frame";
 import { boxInFrustum, frustumPlanes } from "../gfx/math";
 import { FullscreenPass, samplers, type PassOf } from "../gfx/fullscreen";
 import type { RenderGraph } from "../gfx/graph";
+import { blasInputUsage, type MeshPreparation, type TracedMesh } from "../gfx/raytracing";
 import { buildPropMesh, PROP_KINDS, scatterProps, type PropInstances, type PropMesh } from "./props";
 import type { SceneSpec } from "./spec";
 import type { SceneWorld } from "./world";
@@ -205,7 +207,12 @@ interface PropInstanceSet {
   buffer: GPUBuffer;
   group: GPUBindGroup;
   ranges: PropInstances["ranges"];
+  /** The buffers that pose every instance in world space for the ray-traced scene, made on first use. */
+  posed: GPUBuffer[];
 }
+
+/** Bytes between the pose jobs of two kinds: the alignment of a dynamic uniform offset. */
+const POSE_JOB_STRIDE = 256;
 
 /** Scenery props drawn into the G-buffer after the scenery meshes, with a depth test against them. */
 export class PropsPass {
@@ -271,6 +278,7 @@ export class PropsPass {
   #instancesFor(spec: SceneSpec) {
     if (this.#instances?.spec === spec) return this.#instances;
     this.#instances?.buffer.destroy();
+    for (const b of this.#instances?.posed ?? []) b.destroy();
     const scattered = scatterProps(spec.props, spec.terrain.seed);
     const buffer = this.device.createBuffer({
       label: "prop instances",
@@ -279,8 +287,66 @@ export class PropsPass {
     });
     if (scattered.data.byteLength > 0) this.device.queue.writeBuffer(buffer, 0, scattered.data);
     const group = this.#shader.bindGroup("props", { vertices: this.#vertices, instances: buffer });
-    this.#instances = { spec, buffer, group, ranges: scattered.ranges };
+    this.#instances = { spec, buffer, group, ranges: scattered.ranges, posed: [] };
     return this.#instances;
+  }
+
+  /**
+   * The props as one mesh for the ray-traced scene: every instance posed in the world as the props pass
+   * draws it at time 0, three vertices per triangle, and the compute step that poses them. Null when the
+   * scene has no props.
+   */
+  traced(world: SceneWorld): { mesh: TracedMesh; prepare: MeshPreparation } | null {
+    const instances = this.#instancesFor(world.spec);
+    let vertexCount = 0;
+    const jobs = new Uint32Array((POSE_JOB_STRIDE / 4) * PROP_KINDS.length);
+    PROP_KINDS.forEach((kind, k) => {
+      const mesh = this.#mesh.ranges[kind];
+      const inst = instances.ranges[kind];
+      jobs.set([mesh.first, mesh.count, inst.first, vertexCount], (k * POSE_JOB_STRIDE) / 4);
+      vertexCount += mesh.count * inst.count;
+    });
+    if (vertexCount === 0) return null;
+    for (const b of instances.posed) b.destroy();
+    const posed = this.device.createBuffer({
+      label: "posed props",
+      size: vertexCount * 16,
+      usage: GPUBufferUsage.STORAGE | blasInputUsage(this.device),
+    });
+    const shader = loadShader(this.device, poseShader);
+    const pipeline = this.device.createComputePipeline({
+      label: "pose props",
+      layout: shader.pipelineLayout,
+      compute: { module: shader.module, entryPoint: "poseProps" },
+    });
+    const jobBuffer = this.device.createBuffer({
+      label: "prop pose jobs",
+      size: jobs.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.device.queue.writeBuffer(jobBuffer, 0, jobs);
+    instances.posed = [posed, jobBuffer];
+    const group = shader.bindGroup("pose", {
+      vertices: this.#vertices,
+      instances: instances.buffer,
+      posed,
+      job: { buffer: jobBuffer, offset: 0, size: 16 },
+    });
+    const workgroup = poseShader.entryPoints.poseProps.workgroupSize[0];
+    const prepare = (encoder: GPUCommandEncoder) => {
+      const pass = encoder.beginComputePass({ label: "pose props" });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, world.group);
+      PROP_KINDS.forEach((kind, k) => {
+        const count = this.#mesh.ranges[kind].count;
+        const inst = instances.ranges[kind].count;
+        if (count === 0 || inst === 0) return;
+        pass.setBindGroup(1, group, [k * POSE_JOB_STRIDE]);
+        pass.dispatchWorkgroups(Math.ceil(count / workgroup), inst);
+      });
+      pass.end();
+    };
+    return { mesh: { label: "props", vertices: posed, vertexStride: 16, vertexCount }, prepare };
   }
 
   #draw(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, world: SceneWorld, instances: PropInstanceSet, cascade = 0) {
@@ -355,31 +421,56 @@ export class PropsPass {
     this.#cascades.texture.destroy();
     this.#vertices.destroy();
     this.#instances?.buffer.destroy();
+    for (const b of this.#instances?.posed ?? []) b.destroy();
   }
 }
 
+/**
+ * How much sunlight reaches each opaque pixel: from the shadow cascades (`io.map`), or from the ray-traced
+ * sun visibility (`io.traced`), with the fluid's own shadow on top.
+ */
 export class ShadowPass {
   readonly #pass: PassOf<typeof shadowShader>;
+  readonly #cascaded = shadowShader.structs.SunShadows.writer();
+  readonly #traced = shadowShader.structs.SunShadows.writer();
+  /** Stand in for the input the chosen source does not read. */
+  readonly #noMap: GPUTextureView;
+  readonly #noTrace: GPUTextureView;
 
   constructor(
     device: GPUDevice,
     private readonly frame: FrameConstants,
   ) {
     this.#pass = new FullscreenPass(device, loadShader(device, shadowShader), "sun shadows");
+    this.#cascaded.setAll({ options: [0, 0, 0, 0] }).upload(device);
+    this.#traced.setAll({ options: [1, 0, 0, 0] }).upload(device);
+    const blank = (format: GPUTextureFormat, dimension: GPUTextureViewDimension) =>
+      device
+        .createTexture({ label: "no shadow input", size: [1, 1, 1], format, usage: GPUTextureUsage.TEXTURE_BINDING })
+        .createView({ dimension });
+    this.#noMap = blank("r32float", "2d-array");
+    this.#noTrace = blank("r8unorm", "2d");
   }
 
-  add(graph: RenderGraph, world: SceneWorld, io: { depth: string; normals: string; map: string; target: string }) {
+  add(
+    graph: RenderGraph,
+    world: SceneWorld,
+    io: { depth: string; normals: string; map: string | null; traced: string | null; target: string },
+  ) {
     graph.createTexture(io.target, { format: "r8unorm", visual: "mask" });
+    const source = io.traced ?? io.map;
     graph.addPass({
       name: "Sun shadows",
-      reads: [io.depth, io.normals, io.map],
+      reads: [io.depth, io.normals, ...(source ? [source] : [])],
       writes: [io.target],
       run: (ctx) => {
         const depth = ctx.view(io.depth);
         const normals = ctx.view(io.normals);
-        const sunMap = ctx.view(io.map);
-        const group = this.#pass.groups.get([depth, normals, sunMap], () =>
-          this.#pass.shader.bindGroup("sunShadows", { depth, normals, sunMap }),
+        const sunMap = io.map && !io.traced ? ctx.view(io.map) : this.#noMap;
+        const traced = io.traced ? ctx.view(io.traced) : this.#noTrace;
+        const data = io.traced ? this.#traced : this.#cascaded;
+        const group = this.#pass.groups.get([depth, normals, sunMap, traced], () =>
+          this.#pass.shader.bindGroup("sunShadows", { sunShadows: data, depth, normals, sunMap, traced }),
         );
         this.#pass.draw(
           ctx.encoder,

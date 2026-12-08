@@ -13,6 +13,7 @@ import { DebugView } from "./gfx/debug-view";
 import { FogPass } from "./gfx/fog";
 import { FrameConstants, screenOf } from "./gfx/frame";
 import { RenderGraph, type Visual } from "./gfx/graph";
+import { RAY_QUERY_FEATURES, RayTracedPasses, rayQuerySupport } from "./gfx/raytracing";
 import { HdrOutput } from "./gfx/hdr";
 import { FramePacer } from "./gfx/pacer";
 import { PostStack } from "./gfx/post/stack";
@@ -41,9 +42,24 @@ const VOLUME_CELL = 0.1;
 export const TEXTURE_SIZE: Record<Quality, number> = { low: 512, medium: 1024, high: 1024, ultra: 2048 };
 const MARGIN = 2;
 
+/** Rays per pixel of each ray-traced effect: the temporal anti-aliasing averages them over frames. */
+const RAYS = { sun: 2, occlusion: 4 };
+
+export interface RayTracingSettings {
+  /** Ray tracing as a whole; the effects below apply only while it is on. */
+  enabled: boolean;
+  /** Ray-traced sun shadows in place of the shadow cascades. */
+  shadows: boolean;
+  /** Ray-traced ambient occlusion in place of GTAO. */
+  occlusion: boolean;
+  /** The scenery in the liquid's reflections, traced instead of found in screen space. */
+  reflections: boolean;
+}
+
 export interface ViewSettings {
   /** Canvas pixels per device pixel. */
   renderScale: number;
+  rayTracing: RayTracingSettings;
   surface: Omit<SurfaceSettings, "fovY">;
   refraction: number;
   reflections: number;
@@ -81,6 +97,8 @@ export class Renderer {
   scene: LoadedScene | null = null;
   debugTargets: DebugTarget[] = [];
   stats: FrameStats = { cpuMs: 0, gpu: null, particles: 0, capacity: 0 };
+  /** Whether this device traces rays, and if not, why not. */
+  readonly rayTracing: { available: boolean; reason: string };
   /** How the last scene load went: its time, what came from the bake cache, and the cache's size. */
   lastLoad: {
     scene: SceneId;
@@ -118,6 +136,7 @@ export class Renderer {
   readonly #taa: TemporalAntiAliasing;
   readonly #exposure: AutoExposure;
   readonly #debug: DebugView;
+  readonly #traced: RayTracedPasses | null;
   readonly #baker = new SceneBaker();
   #frameIndex = 0;
   readonly #pacer = new FramePacer(2);
@@ -129,8 +148,10 @@ export class Renderer {
     private readonly canvas: HTMLCanvasElement,
     private readonly context: GPUCanvasContext,
     readonly format: GPUTextureFormat,
+    unavailable: string,
   ) {
     this.timer = new GpuTimer(device, { passes: 96 });
+    this.rayTracing = { available: unavailable === "", reason: unavailable };
     this.#graph = new RenderGraph(device);
     this.#frame = new FrameConstants(device);
     this.#ambient = new SkyLighting(device, this.#frame);
@@ -152,6 +173,7 @@ export class Renderer {
     this.#exposure = new AutoExposure(device);
     this.#post = new PostStack(device, this.#frame);
     this.#debug = new DebugView(device);
+    this.#traced = unavailable === "" ? new RayTracedPasses(device, this.#frame) : null;
   }
 
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
@@ -160,8 +182,13 @@ export class Renderer {
     if (!adapter.features.has("float32-filterable")) {
       throw new Error("This GPU cannot filter 32-bit float textures (float32-filterable), which the scene's height field needs.");
     }
+    const rays = rayQuerySupport(adapter);
     const device = await adapter.requestDevice({
-      requiredFeatures: ["float32-filterable", ...(adapter.features.has("timestamp-query") ? ["timestamp-query" as const] : [])],
+      requiredFeatures: [
+        "float32-filterable",
+        ...(adapter.features.has("timestamp-query") ? ["timestamp-query" as const] : []),
+        ...(rays.ok ? RAY_QUERY_FEATURES : []),
+      ],
       requiredLimits: {
         maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
         maxColorAttachmentBytesPerSample: adapter.limits.maxColorAttachmentBytesPerSample,
@@ -171,7 +198,7 @@ export class Renderer {
     if (!context) throw new Error("No WebGPU context");
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, alphaMode: "opaque" });
-    return new Renderer(device, canvas, context, format);
+    return new Renderer(device, canvas, context, format, rays.ok ? "" : rays.reason);
   }
 
   /** Sizes the canvas to `width` x `height` CSS pixels at `scale` canvas pixels each. */
@@ -223,6 +250,11 @@ export class Renderer {
     const world = new SceneWorld(this.device, spec, result, sim.columns, cell, grid);
     sim.attach(world);
     sim.reset(result.seeds, result.count);
+    if (this.#traced) {
+      const props = this.#props.traced(world);
+      const meshes = [world.near.traced, world.far.traced, ...(props ? [props.mesh] : [])].filter((m) => m.vertexCount > 0);
+      this.#traced.structures.setMeshes(meshes, props?.prepare ?? null);
+    }
     const old = this.scene;
     this.scene = { spec, world, sim, quality };
     this.volume = withOverrides(defaultVolume(), spec.volume);
@@ -321,6 +353,9 @@ export class Renderer {
       outflow: spec.outflow,
     });
     this.#ambient.add(g);
+    const rt = view.rayTracing;
+    const traced = this.#traced && rt.enabled && !this.#traced.structures.empty ? this.#traced : null;
+    traced?.addBuild(g);
 
     const names = {
       albedo: "GBuffer albedo",
@@ -333,16 +368,32 @@ export class Renderer {
     this.#scenery.add(g, world, names);
     this.#props.add(g, world, names);
     this.#openSea.add(g, world, names);
-    this.#props.addShadowMap(g, world, this.#scenery, "Sun shadow cascades");
+    const sunRays = traced && rt.shadows ? traced : null;
+    if (sunRays) {
+      sunRays.addSunVisibility(
+        g,
+        { depth: names.depth, normals: names.normals, target: "Ray-traced sun visibility" },
+        { rays: RAYS.sun, facet: MESH_CELL[s.quality] },
+      );
+    } else {
+      this.#props.addShadowMap(g, world, this.#scenery, "Sun shadow cascades");
+    }
     this.#shadows.add(g, world, {
       depth: names.depth,
       normals: names.normals,
-      map: "Sun shadow cascades",
+      map: sunRays ? null : "Sun shadow cascades",
+      traced: sunRays ? "Ray-traced sun visibility" : null,
       target: "Sun shadows",
     });
     const ao = volume.ambientOcclusion;
-    if (ao.enabled)
-      this.#occlusion.add(g, { depth: names.depth, normals: names.normals, target: "Ambient occlusion" }, ao);
+    if (ao.enabled) {
+      this.#occlusion.add(
+        g,
+        { depth: names.depth, normals: names.normals, target: "Ambient occlusion" },
+        ao,
+        traced && rt.occlusion ? { passes: traced, rays: RAYS.occlusion } : null,
+      );
+    }
     this.#lighting.add(g, world, {
       ...names,
       shadow: "Sun shadows",
@@ -366,6 +417,8 @@ export class Renderer {
       ...view.surface,
       fovY: this.camera.fovY,
     });
+    const reflectionRays = traced && rt.reflections ? traced : null;
+    reflectionRays?.addReflections(g, { fluidDepth: "Fluid depth", target: "Ray-traced reflection hits" });
     const whitewater = spec.id === "water" ? { buffer: sim.whitewater, count: WHITEWATER } : null;
     if (whitewater) {
       this.#whitewater.addFoam(g, world, whitewater, {
@@ -383,6 +436,7 @@ export class Renderer {
         flow: "Fluid flow",
         pyramid: "Colour pyramid",
         sceneDepth: names.depth,
+        tracedHits: reflectionRays ? "Ray-traced reflection hits" : null,
         target: "Lighting",
         medium: this.#pick.buffer,
       },
@@ -477,6 +531,7 @@ export class Renderer {
     this.#ambient.destroy();
     this.#graph.destroy();
     this.timer.destroy();
+    this.#traced?.destroy();
     this.#frame.destroy();
   }
 }
