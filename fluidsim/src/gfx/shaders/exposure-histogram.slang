@@ -6,17 +6,11 @@ import sk.gpu;
 
 public static const uint EXPOSURE_BINS = 64u;
 
-struct Bin
-{
-    uint stamp;
-    Atomic<uint> count;
-};
-
 [SkWorkgroup(8, 8)]
 struct ExposureHistogram : IComputeKernel
 {
     [SkUnfilterable] Texture2D<float4> source;
-    RWStructuredBuffer<Bin> bins;
+    RWStructuredBuffer<Atomic<uint>> bins;
     /// x: 1 / pre-exposure; y: log2 luminance of the first bin; z: log2 range the bins span.
     float4 range;
 
@@ -35,6 +29,6 @@ struct ExposureHistogram : IComputeKernel
         uint bin = min(uint(t * float(EXPOSURE_BINS)), EXPOSURE_BINS - 1u);
         float2 uv = (float2(px) + 0.5) / float2(float(w), float(h)) - 0.5;
         uint weight = 1u + uint(3.0 * saturate(1.0 - length(uv * float2(1.2, 1.6))));
-        bins[bin].count.add(weight);
+        bins[bin].add(weight);
     }
 };

@@ -28,6 +28,7 @@ struct SprayVarying
     float depth;
 };
 
+[SkFeature("float32-filterable")]
 [SkShader("vertex")]
 SprayVarying sprayVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {

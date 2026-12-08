@@ -6,7 +6,6 @@ declare const shader: ShaderDescriptor<
     readonly "exposureHistogramKernel": { readonly stage: "compute"; readonly workgroupSize: readonly [8, 8, 1] };
   },
   {
-    readonly "Bin": Struct<{ "stamp": WgslType; "count": WgslType }, "Bin">;
     readonly "ExposureHistogram": Struct<{ "range": WgslType }, "ExposureHistogram">;
   },
   {
@@ -19,7 +18,7 @@ declare const shader: ShaderDescriptor<
     readonly workgroupSize: readonly [8, 8, 1];
   },
   {
-    readonly "exposureHistogram": { readonly "exposureHistogram": "ExposureHistogram"; readonly "bins": "Bin" };
+    readonly "exposureHistogram": { readonly "exposureHistogram": "ExposureHistogram" };
   }
 >;
 export default shader;

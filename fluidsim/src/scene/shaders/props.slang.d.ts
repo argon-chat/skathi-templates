@@ -8,6 +8,7 @@ declare const shader: ShaderDescriptor<
     readonly "propFragment": { readonly stage: "fragment" };
   },
   {
+    readonly "FluidColumn": Struct<{ "top": WgslType; "heat": WgslType; "wet": WgslType }, "FluidColumn">;
     readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "cascades": WgslType; "cascadeSplits": WgslType; "cascadeTexels": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
     readonly "PropInstance": Struct<{ "place": WgslType; "tint": WgslType; "shape": WgslType }, "PropInstance">;
     readonly "PropVertex": Struct<{ "position": WgslType; "normal": WgslType; "uv": WgslType }, "PropVertex">;
@@ -22,7 +23,7 @@ declare const shader: ShaderDescriptor<
   null,
   {
     readonly "frame": { readonly "view": "Frame" };
-    readonly "world": { readonly "shape": "SceneShape"; readonly "look": "SceneLook" };
+    readonly "world": { readonly "shape": "SceneShape"; readonly "look": "SceneLook"; readonly "columns": "FluidColumn" };
     readonly "props": { readonly "vertices": "PropVertex"; readonly "instances": "PropInstance" };
   }
 >;

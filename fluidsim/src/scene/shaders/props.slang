@@ -170,6 +170,7 @@ float3 placeVertex(PropVertex v, PropInstance inst, float time, out float3 n)
     return p;
 }
 
+[SkFeature("float32-filterable")]
 [SkShader("vertex")]
 PropVarying propVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {

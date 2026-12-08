@@ -18,6 +18,7 @@ struct SunShadows : IFullscreenPass
     /// The scenery's and the props' depth seen from the sun, one layer per cascade (`Frame.cascades`).
     [SkUnfilterable] Texture2DArray<float> sunMap;
 
+    [SkFeature("float32-filterable")]
     float4 shade(PassInput input)
     {
         int3 px = int3(int2(input.px), 0);

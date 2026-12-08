@@ -108,6 +108,7 @@ struct DeferredLighting : IFullscreenPass
         return float4(seen, trust);
     }
 
+    [SkFeature("float32-filterable")]
     float4 shade(PassInput input)
     {
         int3 px = int3(int2(input.px), 0);

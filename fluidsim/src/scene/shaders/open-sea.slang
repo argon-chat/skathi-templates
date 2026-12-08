@@ -53,6 +53,7 @@ float hitObstacles(SceneShape s, float3 ro, float3 rd, out float3 centre)
     return best;
 }
 
+[SkFeature("float32-filterable")]
 [SkShader("fragment")]
 OpenSeaOut openSea(FullscreenVarying v)
 {

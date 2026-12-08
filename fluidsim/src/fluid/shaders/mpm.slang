@@ -30,22 +30,18 @@ struct Particle
     float4 state;
 };
 
-// sk reads struct layouts through a plain first field: a struct cannot start with an Atomic.
 struct GridNode
 {
-    int stamp;
     Atomic<int> mass;
     Atomic<int> vx;
     Atomic<int> vy;
     Atomic<int> vz;
 };
 
-/// What the renderer knows of a grid column: its top (cells × 256) and its hottest particle
-/// (temperature × 1000), and how high it reached lately. `stamp` pads it to 16 bytes and keeps sk's layout
-/// probe happy.
+/// What the renderer knows of a grid column (`FluidColumn` in world.slang reads the same bytes): its top
+/// (cells × 256) and its hottest particle (temperature × 1000), and how high it reached lately.
 struct Column
 {
-    int stamp;
     Atomic<int> top;
     Atomic<int> heat;
     /// The highest the fluid reached lately (cells × 256), sinking slowly as the surface dries.
@@ -56,14 +52,10 @@ struct Column
 /// the oldest.
 struct Counters
 {
-    int stamp;
     Atomic<int> free;
     Atomic<int> highWater;
     Atomic<int> alive;
-    int spare0;
     Atomic<int> shed;
-    int spare1;
-    int spare2;
 };
 
 struct SimParams

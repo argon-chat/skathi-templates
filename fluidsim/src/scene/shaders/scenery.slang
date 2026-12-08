@@ -73,6 +73,7 @@ float porosityOf(float layer)
     return 0.45;
 }
 
+[SkFeature("float32-filterable")]
 [SkShader("fragment")]
 GBufferOut sceneryFragment(SceneryVarying v)
 {

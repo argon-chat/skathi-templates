@@ -61,20 +61,30 @@ public static const float SURFACE_COVER = 4.0;
 public static const float SURFACE_BARK = 5.0;
 public static const float SURFACE_LEAF = 6.0;
 
+/// The simulation's record of a grid column (`Column` in mpm.slang, read without its atomics).
+public struct FluidColumn
+{
+    /// The highest fluid particle (cells × 256), -1 where there is none.
+    public int top;
+    /// Its hottest particle (temperature × 1000).
+    public int heat;
+    /// The highest the fluid reached lately (cells × 256).
+    public int wet;
+};
+
 public struct WorldBlock
 {
     public ConstantBuffer<SceneShape> shape;
     public ConstantBuffer<SceneLook> look;
     public Texture3D<float> sdf;
-    /// The land's height (world y), r32float.
-    [SkUnfilterable] public Texture2D<float> heights;
+    /// The land's height (world y), r32float: a filterable binding of it needs `float32-filterable`, so
+    /// every set that binds this block names the feature with `[SkFeature]`.
+    public Texture2D<float> heights;
     /// 1 where the open sea is drawn: below sea level and connected to the open water outside the
     /// simulated domain, so hollows inland stay dry.
     public Texture2D<float> sea;
     public SamplerState linear;
-    /// Per grid column: y = the highest fluid particle (cells × 256, -1 where there is none), z = its
-    /// hottest particle (temperature × 1000).
-    public StructuredBuffer<int4> columns;
+    public StructuredBuffer<FluidColumn> columns;
     /// One layer per surface slot: rgb albedo (sRGB) and height; normal xy, roughness, occlusion.
     public Texture2DArray<float4> surfaceColour;
     public Texture2DArray<float4> surfaceDetail;
@@ -86,15 +96,8 @@ public float groundHeight(WorldBlock w, float2 xz)
 {
     SceneShape s = w.shape;
     float n = s.heights.w;
-    float2 g = (xz - s.heights.xy) / s.heights.z * (n - 1.0) + (n - 1.0) * 0.5;
-    int2 i = int2(floor(g));
-    float2 t = g - float2(i);
-    int2 hi = int2(int(n) - 1);
-    float a = w.heights.Load(int3(clamp(i, int2(0), hi), 0));
-    float b = w.heights.Load(int3(clamp(i + int2(1, 0), int2(0), hi), 0));
-    float c = w.heights.Load(int3(clamp(i + int2(0, 1), int2(0), hi), 0));
-    float d = w.heights.Load(int3(clamp(i + int2(1, 1), int2(0), hi), 0));
-    return lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
+    float2 uv = ((xz - s.heights.xy) / s.heights.z * (n - 1.0) + n * 0.5) / n;
+    return w.heights.SampleLevel(w.linear, uv, 0.0);
 }
 
 /// How much of the open sea covers `xz`, 0 to 1.
@@ -144,15 +147,15 @@ public float3 lavaIlluminance(WorldBlock w, float3 p, float3 n)
         int2 c = int2(floor((xz - l.domain.xz) / l.domain.w));
         if (any(c < int2(0)) || any(c >= int2(l.grid.xz)))
             continue;
-        int4 column = w.columns[uint(c.y) * l.grid.x + uint(c.x)];
-        if (column.y < 0 || column.z <= 0)
+        FluidColumn column = w.columns[uint(c.y) * l.grid.x + uint(c.x)];
+        if (column.top < 0 || column.heat <= 0)
             continue;
-        float3 q = float3(xz.x, l.domain.y + float(column.y) / 256.0 * l.domain.w, xz.y);
+        float3 q = float3(xz.x, l.domain.y + float(column.top) / 256.0 * l.domain.w, xz.y);
         float3 d = q - p;
         float dist2 = max(dot(d, d), 0.09);
         float3 dir = d * rsqrt(dist2);
         float facing = saturate(dot(n, dir)) * saturate(0.35 - dir.y);
-        sum += lavaRadiance(l, float(column.z) / 1000.0) * patch * facing / dist2;
+        sum += lavaRadiance(l, float(column.heat) / 1000.0) * patch * facing / dist2;
     }
     return sum;
 }
@@ -171,7 +174,7 @@ public float wetLine(WorldBlock w, float2 xz)
     for (int i = 0; i < 4; i++)
     {
         int2 q = clamp(cell + int2(i & 1, i >> 1), int2(0), int2(l.grid.xz) - 1);
-        float y = l.domain.y + float(max(w.columns[uint(q.y) * l.grid.x + uint(q.x)].w, 0)) / 256.0 * l.domain.w;
+        float y = l.domain.y + float(max(w.columns[uint(q.y) * l.grid.x + uint(q.x)].wet, 0)) / 256.0 * l.domain.w;
         float wx = (i & 1) != 0 ? f.x : 1.0 - f.x;
         float wz = (i >> 1) != 0 ? f.y : 1.0 - f.y;
         sum += y * wx * wz;
@@ -194,7 +197,7 @@ public float fluidTop(WorldBlock w, float2 xz)
         for (int dx = -1; dx <= 1; dx++)
         {
             int2 q = clamp(cell + int2(dx, dz), int2(0), int2(l.grid.xz) - 1);
-            int top = w.columns[uint(q.y) * l.grid.x + uint(q.x)].y;
+            int top = w.columns[uint(q.y) * l.grid.x + uint(q.x)].top;
             if (top < 0)
                 continue;
             float y = l.domain.y + float(top) / 256.0 * l.domain.w;

@@ -37,6 +37,7 @@ struct Pick : IComputeKernel
         return best;
     }
 
+    [SkFeature("float32-filterable")]
     void run(uint3 id)
     {
         Frame f = frame.view;

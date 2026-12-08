@@ -6,6 +6,7 @@ declare const shader: ShaderDescriptor<
     readonly "pickKernel": { readonly stage: "compute"; readonly workgroupSize: readonly [1, 1, 1] };
   },
   {
+    readonly "FluidColumn": Struct<{ "top": WgslType; "heat": WgslType; "wet": WgslType }, "FluidColumn">;
     readonly "Frame": Struct<{ "viewProj": WgslType; "invViewProj": WgslType; "view": WgslType; "proj": WgslType; "invProj": WgslType; "prevViewProj": WgslType; "steadyViewProj": WgslType; "cascades": WgslType; "cascadeSplits": WgslType; "cascadeTexels": WgslType; "jitter": WgslType; "eye": WgslType; "viewport": WgslType; "exposure": WgslType; "sunDir": WgslType; "sunLight": WgslType; "sky": WgslType; "ground": WgslType; "fog": WgslType; "fogAlbedo": WgslType }, "Frame">;
     readonly "Pick": Struct<{ "cursor": WgslType; "state": WgslType }, "Pick">;
     readonly "SceneLook": Struct<{ "domain": WgslType; "grid": WgslType; "rock": WgslType; "rockAccent": WgslType; "bed": WgslType; "cracks": WgslType; "absorption": WgslType; "scatter": WgslType; "water": WgslType; "foam": WgslType; "lava": WgslType; "gloss": WgslType; "waves": WgslType; "rockLayers": WgslType; "groundLayers": WgslType; "tiles": WgslType; "moreTiles": WgslType }, "SceneLook">;
@@ -25,7 +26,7 @@ declare const shader: ShaderDescriptor<
   {
     readonly "pick": { readonly "pick": "Pick" };
     readonly "frame": { readonly "view": "Frame" };
-    readonly "world": { readonly "shape": "SceneShape"; readonly "look": "SceneLook" };
+    readonly "world": { readonly "shape": "SceneShape"; readonly "look": "SceneLook"; readonly "columns": "FluidColumn" };
   }
 >;
 export default shader;

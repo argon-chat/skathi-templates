@@ -31,7 +31,7 @@ export class AutoExposure {
     });
     this.#bins = device.createBuffer({
       label: "exposure histogram",
-      size: BINS * 8,
+      size: BINS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
     });
   }
@@ -94,7 +94,7 @@ export class AutoExposure {
       .then((bytes) => {
         const words = new Uint32Array(bytes);
         const counts = new Array<number>(BINS);
-        for (let i = 0; i < BINS; i++) counts[i] = words[i * 2 + 1] ?? 0;
+        for (let i = 0; i < BINS; i++) counts[i] = words[i] ?? 0;
         const mean = histogramLog2Mean(counts);
         if (mean !== null) this.#target = ev100FromLuminance(Math.pow(2, mean));
       })

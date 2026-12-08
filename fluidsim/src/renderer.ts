@@ -157,8 +157,11 @@ export class Renderer {
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("No GPU adapter");
+    if (!adapter.features.has("float32-filterable")) {
+      throw new Error("This GPU cannot filter 32-bit float textures (float32-filterable), which the scene's height field needs.");
+    }
     const device = await adapter.requestDevice({
-      requiredFeatures: adapter.features.has("timestamp-query") ? ["timestamp-query"] : [],
+      requiredFeatures: ["float32-filterable", ...(adapter.features.has("timestamp-query") ? ["timestamp-query" as const] : [])],
       requiredLimits: {
         maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
         maxColorAttachmentBytesPerSample: adapter.limits.maxColorAttachmentBytesPerSample,

@@ -148,16 +148,7 @@ export class Simulation {
     this.#time = 0;
     this.#emit.reset();
     this.#pour.reset();
-    const counters = mpmShader.structs.Counters.writer().setAll({
-      stamp: 0,
-      free: 0,
-      highWater: n,
-      alive: n,
-      spare0: 0,
-      shed: 0,
-      spare1: 0,
-      spare2: 0,
-    });
+    const counters = mpmShader.structs.Counters.writer().setAll({ free: 0, highWater: n, alive: n, shed: 0 });
     this.device.queue.writeBuffer(
       this.counters,
       0,
@@ -318,7 +309,7 @@ export class Simulation {
     this.#reading = true;
     readBuffer(this.device, this.counters)
       .then((bytes) => {
-        this.alive = new Int32Array(bytes)[3] ?? this.alive;
+        this.alive = new Int32Array(bytes)[2] ?? this.alive;
       })
       .catch(() => {})
       .finally(() => {

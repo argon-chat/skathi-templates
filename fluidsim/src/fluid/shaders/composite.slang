@@ -173,6 +173,7 @@ float3 reflection(Frame f, float3 p, float3 r)
     return sky;
 }
 
+[SkFeature("float32-filterable")]
 [SkShader("fragment")]
 float4 shadeSurface(FullscreenVarying v) : SV_Target
 {

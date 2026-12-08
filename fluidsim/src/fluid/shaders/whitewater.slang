@@ -77,6 +77,7 @@ WhitewaterVarying quad(Frame f, float3 centre, float2 c, float radius, float4 co
 
 static const float2 CORNERS[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
 
+[SkFeature("float32-filterable")]
 [SkShader("vertex")]
 WhitewaterVarying sprayVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
