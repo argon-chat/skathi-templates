@@ -72,7 +72,7 @@ export function useRecordingSession({ book, surface, ui, notify, dismiss, restor
     clearTimeout(pendingView);
     pendingView = undefined;
     if (rec.state !== "recording" || shown.value) return;
-    rec.record({ kind: "view", view: surface.getView() });
+    rec.recordView(surface.getView(), innerWidth, innerHeight);
     previousView = performance.now();
   }
   const off = surface.onView(() => {
@@ -354,7 +354,7 @@ export function useRecordingSession({ book, surface, ui, notify, dismiss, restor
     }
     if (book.revision() === saved && rec.state === "recording") {
       restore(last);
-      surface.setView(last.view);
+      surface.restoreView(last.view, rec.savedViewport);
     }
     book.acknowledge(rec.generation, saved);
     if (rec.state === "recording") {

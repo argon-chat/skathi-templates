@@ -31,11 +31,14 @@ async function journal() {
   const author = new EventRecorder();
   await author.start(meta, null, false);
   author.record({ kind: "stroke", layer: "layer-1", strokes: [line(1)] }, 1);
+  author.recordView({ ...meta.view, y: 210 }, 640, 420);
   author.checkpoint({ kind: "stroke", layer: "layer-1", strokes: [line(2)] }, 1);
   await author.setProtected(true);
   const resumed = new EventRecorder();
   await resumed.recover();
   assert(resumed.protected && resumed.savedDocumentRevision === 1, "Lost protection or document revision.");
+  const viewport = resumed.savedViewport;
+  assert(viewport?.width === 640 && viewport.height === 420, "Lost the viewport of the last recorded camera.");
   const draft = await resumed.interruptedStroke(1);
   assert(draft?.strokes[0]?.seq === 2, "Lost a sealed stroke checkpoint.");
   const advanced = new EventRecorder();
@@ -57,7 +60,15 @@ async function journal() {
     "Could not retry after a revision conflict.",
   );
   const saved = await author.readDocument();
-  assert(saved.protected && saved.events.length === 1, "A failed writer changed the saved recording.");
+  const camera = saved.events[1];
+  assert(
+    saved.protected &&
+      saved.events.length === 2 &&
+      saved.events[0]?.kind === "stroke" &&
+      camera?.kind === "view" &&
+      camera.view.y === 210,
+    "A failed writer changed the saved recording.",
+  );
   await author.stop();
 }
 

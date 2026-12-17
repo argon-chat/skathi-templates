@@ -25,6 +25,7 @@ interface Session {
   documentRevision: number;
   protected: boolean;
   aliases?: [number, string][];
+  viewport?: Pick<DrawMeta, "width" | "height">;
   chunks: number;
   count: number;
   last: number;
@@ -145,6 +146,12 @@ export class EventRecorder {
   }
   get savedDocumentRevision(): number {
     return this.committed?.documentRevision ?? 0;
+  }
+  get savedViewport() {
+    const size = this.committed?.viewport;
+    return size && Number.isFinite(size.width) && size.width > 0 && Number.isFinite(size.height) && size.height > 0
+      ? size
+      : this.metadata;
   }
   get elapsed(): number {
     if (!this.head) return 0;
@@ -276,6 +283,12 @@ export class EventRecorder {
       },
     });
     await this.drain();
+  }
+
+  recordView(view: DrawMeta["view"], width: number, height: number) {
+    if (!this.head || this.state !== "recording") return;
+    this.head = { ...this.head, viewport: { width, height } };
+    this.record({ kind: "view", view });
   }
 
   record(action: DrawAction, revision?: number, time = this.elapsed): void {

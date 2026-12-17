@@ -1112,6 +1112,18 @@ export function useSurface(o: Options) {
     cursor,
     handlers: { down, move, up, leave, wheel },
     getView: () => ({ ...view }),
+    restoreView(saved: View, viewport: { width: number; height: number } | null) {
+      // A resize can arrive on either side of journal recovery.
+      setView(
+        viewport
+          ? {
+              ...saved,
+              x: saved.x + (size.w - viewport.width) / 2,
+              y: saved.y + (size.h - viewport.height) / 2,
+            }
+          : saved,
+      );
+    },
     setView,
     toScreen,
     beginPlayback() {
